@@ -4,32 +4,39 @@ import SwiftUI
 
 @MainActor
 final class OverlayModel: ObservableObject {
-    let windows: [WindowInfo]
+    @Published var windows: [WindowInfo]
+    @Published var pageTitle: String?
+    @Published var canChangePage = false
     let cardWidth: CGFloat
     let showIcons: Bool
     let highQuality: Bool
     var onClick: ((CGWindowID) -> Void)?
-    @Published var selected: CGWindowID
+    var onPageChange: ((Int) -> Void)?
+    @Published var selected: CGWindowID?
     @Published private(set) var previews: [CGWindowID: NSImage] = [:]
     private var captureTask: Task<Void, Never>?
 
-    init(windows: [WindowInfo], selected: CGWindowID, cardWidth: CGFloat, showIcons: Bool, highQuality: Bool) {
+    init(windows: [WindowInfo], selected: CGWindowID?, pageTitle: String?, cardWidth: CGFloat, showIcons: Bool, highQuality: Bool) {
         self.windows = windows
         self.selected = selected
+        self.pageTitle = pageTitle
         self.cardWidth = cardWidth
         self.showIcons = showIcons
         self.highQuality = highQuality
     }
 
-    func loadPreviews(visibleCount: Int, scale: CGFloat) {
+    func loadPreviews(visibleCount: Int, scale: CGFloat, includeOtherSpaces: Bool) {
         guard captureTask == nil else { return }
         captureTask = Task { [weak self] in
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !includeOtherSpaces),
                   !Task.isCancelled else { return }
             let sources = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
             var attempted = Set<CGWindowID>()
             while !Task.isCancelled, let model = self {
-                guard let center = model.windows.firstIndex(where: { $0.id == model.selected }) else { return }
+                guard let center = model.windows.firstIndex(where: { $0.id == model.selected }) else {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
                 let lower = max(0, center - visibleCount), upper = min(model.windows.count - 1, center + visibleCount)
                 let nearby = (lower...upper).sorted { abs($0 - center) < abs($1 - center) }
                 guard let next = nearby.first(where: { !attempted.contains(model.windows[$0].id) }) else {
@@ -61,7 +68,7 @@ final class OverlayModel: ObservableObject {
         }
     }
 
-    func stop() { captureTask?.cancel(); captureTask = nil; onClick = nil }
+    func stop() { captureTask?.cancel(); captureTask = nil; onClick = nil; onPageChange = nil }
 }
 
 struct OverlayView: View {
@@ -71,6 +78,41 @@ struct OverlayView: View {
     let height: CGFloat
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let title = model.pageTitle {
+                HStack(spacing: 12) {
+                    spaceButton(-1, icon: "chevron.up", label: "前の Space")
+                    Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    spaceButton(1, icon: "chevron.down", label: "次の Space")
+                }
+                .frame(height: 36)
+            }
+            if model.windows.isEmpty {
+                Text("この Space に候補はありません")
+                    .font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                cards
+            }
+        }
+        .frame(width: width, height: height)
+        .background((colorScheme == .dark ? Color(white: 0.13) : Color(white: 0.25)).opacity(0.96))
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.18)) }
+        .foregroundStyle(.white)
+    }
+
+    private func spaceButton(_ direction: Int, icon: String, label: String) -> some View {
+        Button { model.onPageChange?(direction) } label: {
+            Image(systemName: icon).frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .disabled(!model.canChangePage)
+        .opacity(model.canChangePage ? 1 : 0.35)
+    }
+
+    private var cards: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
@@ -82,14 +124,9 @@ struct OverlayView: View {
                     }
                 }.padding(10)
             }
-            .onAppear { proxy.scrollTo(model.selected, anchor: .center) }
-            .onChange(of: model.selected) { _, id in proxy.scrollTo(id, anchor: .center) }
+            .onAppear { if let id = model.selected { proxy.scrollTo(id, anchor: .center) } }
+            .onChange(of: model.selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
         }
-        .frame(width: width, height: height)
-        .background((colorScheme == .dark ? Color(white: 0.13) : Color(white: 0.25)).opacity(0.96))
-        .clipShape(RoundedRectangle(cornerRadius: 15))
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.18)) }
-        .foregroundStyle(.white)
     }
 
     private func card(_ window: WindowInfo) -> some View {
@@ -126,11 +163,7 @@ final class Overlay {
     private var panel: NSPanel?
 
     func show(_ model: OverlayModel, on screen: NSScreen, appearance: String, capture: Bool) {
-        let available = screen.visibleFrame
-        let desired = CGFloat(model.windows.count) * (model.cardWidth + 8) + 12
-        let width = min(max(model.cardWidth + 20, available.width - 28), desired)
-        let height = ceil(model.cardWidth * 0.62 + 60)
-        let frame = CGRect(x: available.midX - width / 2, y: available.midY - height / 2, width: width, height: height).integral
+        let frame = frame(for: model, on: screen)
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.level = .popUpMenu
@@ -144,7 +177,26 @@ final class Overlay {
         panel.contentView = OverlayHostingView(rootView: OverlayView(model: model, width: frame.width, height: frame.height))
         panel.orderFrontRegardless()
         self.panel = panel
-        if capture { model.loadPreviews(visibleCount: Int(ceil(width / (model.cardWidth + 8))), scale: screen.backingScaleFactor) }
+        if capture {
+            model.loadPreviews(visibleCount: Int(ceil(screen.visibleFrame.width / (model.cardWidth + 8))),
+                               scale: screen.backingScaleFactor, includeOtherSpaces: model.pageTitle != nil)
+        }
+    }
+
+    func updatePage(_ model: OverlayModel, on screen: NSScreen) {
+        guard let panel else { return }
+        let frame = frame(for: model, on: screen)
+        (panel.contentView as? OverlayHostingView)?.rootView = OverlayView(model: model, width: frame.width, height: frame.height)
+        panel.setFrame(frame, display: true)
+    }
+
+    private func frame(for model: OverlayModel, on screen: NSScreen) -> CGRect {
+        let available = screen.visibleFrame
+        let desired = CGFloat(model.windows.count) * (model.cardWidth + 8) + 12
+        let hasHeader = model.pageTitle != nil
+        let width = min(max(72, available.width - 28), max(hasHeader ? 300 : 0, desired))
+        let height = ceil(model.cardWidth * 0.62 + 60 + (hasHeader ? 36 : 0))
+        return CGRect(x: available.midX - width / 2, y: available.midY - height / 2, width: width, height: height).integral
     }
 
     func hide(fade: Bool) {

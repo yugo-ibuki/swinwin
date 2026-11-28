@@ -43,22 +43,32 @@ struct WindowAccess {
     }()
 
     @MainActor
-    static func windows(displays: [Display]) -> [WindowInfo] {
+    static func windows(displays: [Display], offSpaceIDs: Set<CGWindowID>? = nil) -> [WindowInfo] {
         let screens = displays.map { (id: $0.id, bounds: $0.bounds) }
         var apps: [pid_t: NSRunningApplication] = [:]
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy != .prohibited {
             apps[app.processIdentifier] = app
         }
-        return windowRows().compactMap { row in
+        return windowRows(scope: offSpaceIDs == nil ? .optionOnScreenOnly : .optionAll).compactMap { row in
             guard let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   pid != ProcessInfo.processInfo.processIdentifier, let app = apps[pid], !app.isHidden,
                   let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  offSpaceIDs?.contains(id) ?? true,
                   (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   ((row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
                   let bounds = bounds(of: row), bounds.width >= 48, bounds.height >= 36,
                   let displayID = screenContaining(bounds, in: screens) else { return nil }
             return WindowInfo(id: id, pid: pid, bounds: bounds, title: row[kCGWindowName as String] as? String ?? "",
                               appName: app.localizedName ?? "Window", displayID: displayID, owner: app)
+        }
+    }
+
+    static func isLive(_ target: WindowInfo, onScreenOnly: Bool) -> Bool {
+        let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [[String: Any]] ?? []
+        return rows.contains { row in
+            (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id &&
+            (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid &&
+            (!onScreenOnly || ((row[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false))
         }
     }
 

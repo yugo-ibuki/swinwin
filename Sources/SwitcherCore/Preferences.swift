@@ -6,6 +6,12 @@ public struct Preferences: Codable, Equatable {
     public var delay = 80
     public var placement = ScreenPlacement.active
     public var otherScreens = false
+    // Optional on disk so settings from before Space support still decode unchanged.
+    private var includesOtherSpaces: Bool?
+    public var otherSpaces: Bool {
+        get { includesOtherSpaces ?? false }
+        set { includesOtherSpaces = newValue ? true : nil }
+    }
     public var reverseWithShift = false
     public var appearance = "system"
     public var thumbnailWidth = 176.0

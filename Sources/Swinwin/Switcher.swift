@@ -5,17 +5,29 @@ import SwitcherCore
 
 @MainActor
 final class Switcher {
+    private struct Page {
+        let id: UInt64? // nil denotes the currently visible desktop group.
+        let title: String
+        let windows: [WindowInfo]
+    }
+
     private final class Session {
         let modifier: CGEventFlags
         let display: Display
         let model: OverlayModel
-        var selection: Selection<CGWindowID>
+        var pager: SpacePager<UInt64?, CGWindowID>
+        var pages: [Page]
+        var loadingSpaces: Bool
+        var queuedSpaceSteps = 0
 
-        init(modifier: CGEventFlags, display: Display, model: OverlayModel, selection: Selection<CGWindowID>) {
+        init(modifier: CGEventFlags, display: Display, model: OverlayModel, current: Page,
+             front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
             self.modifier = modifier
             self.display = display
             self.model = model
-            self.selection = selection
+            self.pages = [current]
+            self.pager = SpacePager(currentPage: nil, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
+            self.loadingSpaces = loadingSpaces
         }
     }
 
@@ -33,7 +45,9 @@ final class Switcher {
     private var showTask: Task<Void, Never>?
     private var swallowedKeys = Set<Int64>()
     private let focusQueue = DispatchQueue(label: "swinwin.resolve-focus", qos: .userInitiated)
+    private let spacesQueue = DispatchQueue(label: "swinwin.spaces", qos: .userInitiated)
     private var pendingFocus: UUID?
+    private var movingBetweenSpaces = false
 
     init(settings: Settings) { self.settings = settings }
 
@@ -74,7 +88,13 @@ final class Switcher {
 
     func cancel() {
         pendingFocus = nil
+        movingBetweenSpaces = false
         finish(commit: false, fade: false)
+    }
+
+    func activeSpaceChanged() {
+        // A Space change initiated by an accepted selection should not cancel its final focus step.
+        if !movingBetweenSpaces { cancel() }
     }
 
     private func handle(_ type: CGEventType, event: CGEvent) -> Bool {
@@ -101,6 +121,9 @@ final class Switcher {
             case kVK_Tab: advance(session, direction: direction)
             case kVK_LeftArrow: advance(session, direction: -1)
             case kVK_RightArrow: advance(session, direction: 1)
+            case kVK_UpArrow, kVK_DownArrow:
+                guard session.model.pageTitle != nil else { return false }
+                changePage(session, direction: key == Int64(kVK_UpArrow) ? -1 : 1)
             case kVK_Escape: finish(commit: false)
             default: return false
             }
@@ -133,17 +156,38 @@ final class Switcher {
               let display = displays.first(where: { $0.id == destination }) else { return false }
         let candidates = eligibleWindows(windows, application: currentAppOnly ? frontPID : nil, baseScreen: base,
                                          includeOtherScreens: preferences.otherScreens, appOf: { $0.pid }, screenOf: { $0.displayID })
-        guard let selection = Selection(candidates: candidates.map(\.id), current: front?.id, direction: direction) else { return false }
+        let includeSpaces = preferences.otherSpaces && SpaceAccess.isAvailable
+        guard includeSpaces || !candidates.isEmpty else { return false }
+        let current = Page(id: nil, title: "現在の Space", windows: candidates)
         let cardWidth = min(max(120, preferences.thumbnailWidth), 280, max(72, display.screen.visibleFrame.width - 48))
-        let model = OverlayModel(windows: candidates, selected: selection.selected, cardWidth: cardWidth,
-                                 showIcons: preferences.largeIcons, highQuality: preferences.highQuality)
-        let newSession = Session(modifier: modifier, display: display, model: model, selection: selection)
+        let model = OverlayModel(windows: candidates, selected: nil, pageTitle: includeSpaces ? current.title : nil,
+                                 cardWidth: cardWidth, showIcons: preferences.largeIcons, highQuality: preferences.highQuality)
+        let newSession = Session(modifier: modifier, display: display, model: model, current: current,
+                                 front: front?.id, direction: direction, loadingSpaces: includeSpaces)
+        model.selected = newSession.pager.selected
+        model.onPageChange = { [weak self, weak newSession] direction in
+            guard let self, let newSession, self.session === newSession else { return }
+            self.changePage(newSession, direction: direction)
+        }
         model.onClick = { [weak self, weak newSession] id in
             guard let self, let newSession, self.session === newSession else { return }
             self.finish(commit: true, chosen: id)
         }
         pendingFocus = nil
+        movingBetweenSpaces = false
         session = newSession
+        if includeSpaces {
+            let application = currentAppOnly ? frontPID : nil
+            Task { [weak self, weak newSession] in
+                let snapshot = await self?.readSpaces()
+                guard let self, let newSession, self.session === newSession else { return }
+                newSession.loadingSpaces = false
+                if let snapshot {
+                    self.installPages(snapshot, into: newSession, displays: displays, base: base,
+                                      application: application, otherScreens: preferences.otherScreens, visible: visibleWindows)
+                }
+            }
+        }
         let delay = min(max(preferences.delay, 0), 1000)
         showTask = Task { [weak self, weak newSession] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
@@ -154,9 +198,72 @@ final class Switcher {
         return true
     }
 
+    private func readSpaces() async -> SpaceAccess.Snapshot? {
+        await withCheckedContinuation { continuation in
+            spacesQueue.async { continuation.resume(returning: SpaceAccess.snapshot()) }
+        }
+    }
+
+    private func installPages(_ snapshot: SpaceAccess.Snapshot, into session: Session, displays: [Display],
+                              base: CGDirectDisplayID?, application: pid_t?, otherScreens: Bool, visible: [WindowInfo]) {
+        let baseUUID = base.flatMap(SpaceAccess.displayUUID)
+        let anchor = snapshot.desktops.first { $0.current && ($0.display == baseUUID || $0.display == "Main") }
+            ?? snapshot.desktops.first(where: \.current)
+        let eligibleSpaces = snapshot.desktops.filter { desktop in
+            desktop.current || otherScreens || desktop.display == baseUUID || desktop.display == "Main"
+        }
+        let visibleIDs = Set(visible.map(\.id))
+        let offSpaceIDs = Set(eligibleSpaces.flatMap { snapshot.windows[$0.id] ?? [] }).subtracting(visibleIDs)
+        let offSpaceWindows = offSpaceIDs.isEmpty ? [] : WindowAccess.windows(displays: displays, offSpaceIDs: offSpaceIDs)
+        let candidates = eligibleWindows(offSpaceWindows, application: application, baseScreen: base,
+                                         includeOtherScreens: otherScreens, appOf: { $0.pid }, screenOf: { $0.displayID })
+        let ordered = windowOrder.sort(candidates) { WindowIdentity(pid: $0.pid, id: $0.id) }
+        let displayNames = Dictionary(displays.compactMap { display in
+            SpaceAccess.displayUUID(display.id).map { ($0, display.screen.localizedName) }
+        }, uniquingKeysWith: { first, _ in first })
+        let currentWindows = session.pages[0].windows
+        let currentTitle = anchor?.number.map { "デスクトップ \($0)（現在）" } ?? "現在の Space"
+        let current = Page(id: nil, title: currentTitle, windows: currentWindows)
+        var assigned = Set<CGWindowID>()
+        var pages: [Page] = []
+        for desktop in eligibleSpaces {
+            if desktop.id == anchor?.id { pages.append(current); continue }
+            guard !desktop.current, let number = desktop.number, let ids = snapshot.windows[desktop.id] else { continue }
+            let windows = ordered.filter { ids.contains($0.id) && assigned.insert($0.id).inserted }
+            guard !windows.isEmpty else { continue }
+            var title = "デスクトップ \(number)"
+            if otherScreens && desktop.display != baseUUID && desktop.display != "Main", let name = displayNames[desktop.display] {
+                title += " · \(name)"
+            }
+            pages.append(Page(id: desktop.id, title: title, windows: windows))
+        }
+        if !pages.contains(where: { $0.id == nil }) { pages.insert(current, at: 0) }
+        session.pages = pages
+        session.pager.setPages(pages.map { ($0.id, $0.windows.map(\.id)) })
+        let steps = session.queuedSpaceSteps % pages.count
+        for _ in 0..<abs(steps) { session.pager.changePage(steps) }
+        showPage(session)
+    }
+
+    private func changePage(_ session: Session, direction: Int) {
+        if session.loadingSpaces { session.queuedSpaceSteps += direction; return }
+        guard session.pager.canChangePage else { return }
+        session.pager.changePage(direction)
+        showPage(session)
+    }
+
+    private func showPage(_ session: Session) {
+        guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }
+        session.model.windows = page.windows
+        session.model.selected = session.pager.selected
+        session.model.pageTitle = page.title
+        session.model.canChangePage = session.pager.canChangePage
+        overlay.updatePage(session.model, on: session.display.screen)
+    }
+
     private func advance(_ session: Session, direction: Int) {
-        session.selection.advance(direction)
-        session.model.selected = session.selection.selected
+        session.pager.advanceWindow(direction)
+        session.model.selected = session.pager.selected
     }
 
     private func finish(commit: Bool, chosen: CGWindowID? = nil, fade: Bool = true) {
@@ -166,17 +273,50 @@ final class Switcher {
         showTask = nil
         session.model.stop()
         overlay.hide(fade: fade && settings.preferences.fadeOut)
-        let id = chosen ?? session.selection.selected
-        guard commit, let window = session.model.windows.first(where: { $0.id == id }) else { return }
+        // Never commit a window on the current page if the requested page didn't load in time.
+        guard commit, !session.loadingSpaces || session.queuedSpaceSteps == 0 || chosen != nil,
+              let id = chosen ?? session.pager.selected,
+              let window = session.model.windows.first(where: { $0.id == id }) else { return }
         let ticket = UUID()
         pendingFocus = ticket
-        let pid = window.pid
+        if let space = session.pager.page {
+            focusAcrossSpaces(window, space: space, ticket: ticket)
+        } else {
+            resolveAndFocus(window, ticket: ticket)
+        }
+    }
+
+    private func focusAcrossSpaces(_ window: WindowInfo, space: UInt64, ticket: UUID) {
+        Task { [weak self] in
+            guard let self, self.pendingFocus == ticket else { return }
+            self.movingBetweenSpaces = true
+            guard AXIsProcessTrusted(), SpaceAccess.requestFocus(window, in: space) else {
+                self.pendingFocus = nil
+                self.movingBetweenSpaces = false
+                return
+            }
+            for _ in 0..<24 {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard self.pendingFocus == ticket else { return }
+                if WindowAccess.isLive(window, onScreenOnly: true) {
+                    self.resolveAndFocus(window, ticket: ticket)
+                    return
+                }
+            }
+            self.pendingFocus = nil
+            self.movingBetweenSpaces = false
+        }
+    }
+
+    private func resolveAndFocus(_ window: WindowInfo, ticket: UUID) {
+        let pid = window.pid, id = window.id
         // AX lookups can block on an unresponsive app. Never perform them inside the event tap.
         focusQueue.async { [weak self] in
             let resolved = WindowAccess.resolveFocus(id: id, pid: pid)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.pendingFocus == ticket else { return }
                 self.pendingFocus = nil
+                self.movingBetweenSpaces = false
                 if WindowAccess.focus(window, resolved: resolved) {
                     self.windowOrder.promote(WindowIdentity(pid: pid, id: id))
                 }

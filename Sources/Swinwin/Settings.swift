@@ -140,7 +140,12 @@ struct SettingsView: View {
                     Text("メインディスプレイ").tag(ScreenPlacement.primary)
                 }
                 Toggle("他のディスプレイのウィンドウを含める", isOn: $settings.preferences.otherScreens)
-                Toggle("他の Space のウィンドウを含める（未対応）", isOn: .constant(false)).disabled(true)
+                Toggle("他の Space のウィンドウを含める（試験的）", isOn: $settings.preferences.otherSpaces)
+                    .disabled(!SpaceAccess.isAvailable)
+                if settings.preferences.otherSpaces && SpaceAccess.isAvailable {
+                    Text("切り替え中は ↑ / ↓ で Space、Tab でウィンドウを選びます。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Section("バックグラウンド") {
                 Toggle("ログイン時に起動", isOn: $settings.preferences.login)

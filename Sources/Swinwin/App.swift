@@ -49,7 +49,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         if let permissionTimer { RunLoop.main.add(permissionTimer, forMode: .common) }
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displaysChanged),
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged),
                                                            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
     }
 
@@ -96,6 +96,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func refreshPermissions() { switcher.refresh() }
     @objc private func displaysChanged() { switcher.cancel() }
+    @objc private func activeSpaceChanged() { switcher.activeSpaceChanged() }
 }
 
 @main
