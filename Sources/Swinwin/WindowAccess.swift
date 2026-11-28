@@ -159,7 +159,9 @@ struct WindowAccess {
             return (id, bounds, onScreen, hasTitle)
         }
         let bundle = target.owner.bundleIdentifier ?? "unknown"
-        guard canActivateSingleWindow(target.id, among: windows), !target.owner.isTerminated else {
+        let isUnique = canActivateSingleWindow(target.id, among: windows)
+            || canActivateSingleWindow(target.id, among: windows, desktopWindows: SpaceAccess.desktopWindowIDs())
+        guard isUnique, !target.owner.isTerminated, isLive(target, onScreenOnly: true) else {
             logger.info("Focus skipped for \(bundle, privacy: .public): \(reason, privacy: .public); no unique visible window")
             return false
         }

@@ -92,6 +92,19 @@ final class SwitcherCoreTests: XCTestCase {
         XCTAssertFalse(canActivateSingleWindow(1, among: [window, (3, bounds, false, false)]))
     }
 
+    func testHiddenAuxiliarySurfaceDoesNotBlockSingleWindowActivation() {
+        let main = (id: 21749, bounds: CGRect(x: 632, y: -1522, width: 2779, height: 1370), onScreen: true, hasTitle: true)
+        let auxiliary = (id: 26256, bounds: CGRect(x: 1856, y: -1446, width: 330, height: 500), onScreen: false, hasTitle: false)
+        let rows = [main, auxiliary]
+        XCTAssertFalse(canActivateSingleWindow(main.id, among: rows))
+        XCTAssertTrue(canActivateSingleWindow(main.id, among: rows, desktopWindows: [main.id]))
+        XCTAssertFalse(canActivateSingleWindow(main.id, among: rows, desktopWindows: [main.id, auxiliary.id]))
+        XCTAssertFalse(canActivateSingleWindow(main.id, among: rows, desktopWindows: [999]))
+        var visibleAuxiliary = auxiliary
+        visibleAuxiliary.onScreen = true
+        XCTAssertFalse(canActivateSingleWindow(main.id, among: [main, visibleAuxiliary], desktopWindows: [main.id]))
+    }
+
     func testWindowMatchRejectsMissingAmbiguousAndStaleTitles() {
         let bounds = CGRect(x: -20, y: 5, width: 500, height: 360)
         let candidates = [(bounds: bounds, title: "One"), (bounds: bounds, title: "Two")]

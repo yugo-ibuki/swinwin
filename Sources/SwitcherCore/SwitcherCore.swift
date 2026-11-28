@@ -95,13 +95,18 @@ public struct Selection<ID: Equatable> {
 }
 
 /// App activation is a safe fallback only if it cannot choose a different normal window.
-public func canActivateSingleWindow<ID: Equatable>(
-    _ target: ID, among windows: [(id: ID, bounds: CGRect, onScreen: Bool, hasTitle: Bool)]
+public func canActivateSingleWindow<ID: Hashable>(
+    _ target: ID, among windows: [(id: ID, bounds: CGRect, onScreen: Bool, hasTitle: Bool)],
+    desktopWindows: Set<ID>? = nil
 ) -> Bool {
+    // Only use the Space inventory if it independently contains the selected window.
+    let knownDesktopWindows = desktopWindows.flatMap { $0.contains(target) ? $0 : nil }
     let candidates = windows.filter { window in
         guard window.bounds.width >= 48, window.bounds.height >= 36 else { return false }
+        if window.onScreen { return true }
+        if let knownDesktopWindows { return knownDesktopWindows.contains(window.id) }
         // Full-screen apps can retain off-screen, untitled title-bar surfaces at layer zero.
-        return window.onScreen || window.hasTitle || window.bounds.height > 40
+        return window.hasTitle || window.bounds.height > 40
     }
     return candidates.count == 1 && candidates[0].id == target && candidates[0].onScreen
 }

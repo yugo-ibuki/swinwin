@@ -153,10 +153,23 @@ struct SpaceAccess {
         return step.space
     }
 
+    static func desktopWindowIDs() -> Set<CGWindowID>? {
+        guard let api else { return nil }
+        let desktops = readDesktops().map(\.id)
+        guard !desktops.isEmpty else { return nil }
+        return windowIDs(in: desktops, api: api)
+    }
+
     private static func windowIDs(in desktop: UInt64, api: API) -> Set<CGWindowID> {
+        windowIDs(in: [desktop], api: api) ?? []
+    }
+
+    private static func windowIDs(in desktops: [UInt64], api: API) -> Set<CGWindowID>? {
         var setTags = 0, clearTags = 0
         // Default options omit minimized and other hidden WindowServer surfaces.
-        let raw = api.copyWindows(api.connection(), 0, [NSNumber(value: desktop)] as CFArray, 0, &setTags, &clearTags)
-        return Set(raw?.takeRetainedValue() as? [CGWindowID] ?? [])
+        let ids = desktops.map { NSNumber(value: $0) }
+        guard let raw = api.copyWindows(api.connection(), 0, ids as CFArray, 0, &setTags, &clearTags),
+              let windows = raw.takeRetainedValue() as? [CGWindowID] else { return nil }
+        return Set(windows)
     }
 }
