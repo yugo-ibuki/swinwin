@@ -177,7 +177,7 @@ final class Switcher {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.pendingFocus == ticket else { return }
                 self.pendingFocus = nil
-                if let resolved { WindowAccess.focus(window, resolved: resolved) }
+                _ = WindowAccess.focus(window, resolved: resolved)
             }
         }
     }

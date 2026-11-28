@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import OSLog
 import SwitcherCore
 
 struct Display {
@@ -21,6 +22,8 @@ struct WindowInfo: Identifiable {
 }
 
 struct WindowAccess {
+    private static let logger = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "focus")
+
     struct FocusTarget {
         let app: AXUIElement
         let window: AXUIElement
@@ -104,27 +107,59 @@ struct WindowAccess {
     }
 
     @MainActor
-    static func focus(_ target: WindowInfo, resolved: FocusTarget) {
-        guard !target.owner.isTerminated, windowRows().contains(where: { row in
-            guard (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id,
-                  (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid else { return false }
-            guard let fingerprint = resolved.fingerprint else { return true }
-            return bounds(of: row) == fingerprint.bounds && (row[kCGWindowName as String] as? String ?? "") == fingerprint.title
-        }) else { return }
+    static func focus(_ target: WindowInfo, resolved: FocusTarget?) -> Bool {
+        guard AXIsProcessTrusted(), !target.owner.isTerminated, let live = windowRows().first(where: { row in
+            (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id &&
+            (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid
+        }) else { return false }
+        guard let resolved else {
+            return activateSingleWindow(target, reason: "AX window not found")
+        }
+        if let fingerprint = resolved.fingerprint,
+           bounds(of: live) != fingerprint.bounds || (live[kCGWindowName as String] as? String ?? "") != fingerprint.title {
+            return activateSingleWindow(target, reason: "AX window changed")
+        }
         let window = resolved.window
-        // Don't activate the app when the target disappeared or did not accept a raise.
-        guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { return }
+        let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        guard raise == .success else {
+            return activateSingleWindow(target, reason: "AXRaise returned \(raise.rawValue)")
+        }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         if !target.owner.isActive {
             if AXUIElementSetAttributeValue(resolved.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
-                target.owner.activate()
+                guard target.owner.activate() else { return false }
             }
         }
         AXUIElementSetAttributeValue(resolved.app, kAXFocusedWindowAttribute as CFString, window)
+        return true
     }
 
-    private static func windowRows() -> [[String: Any]] {
-        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    /// Some apps expose a normal WindowServer window but no usable AXRaise action. Do not
+    /// activate the entire app if doing so might pick another window (including another Space).
+    @MainActor
+    private static func activateSingleWindow(_ target: WindowInfo, reason: String) -> Bool {
+        let windows = windowRows(scope: .optionAll).compactMap { row -> (id: CGWindowID, bounds: CGRect, onScreen: Bool, hasTitle: Bool)? in
+            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  ((row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+                  let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let bounds = bounds(of: row) else { return nil }
+            let onScreen = (row[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
+            let hasTitle = !(row[kCGWindowName as String] as? String ?? "").isEmpty
+            return (id, bounds, onScreen, hasTitle)
+        }
+        let bundle = target.owner.bundleIdentifier ?? "unknown"
+        guard canActivateSingleWindow(target.id, among: windows), !target.owner.isTerminated else {
+            logger.info("Focus skipped for \(bundle, privacy: .public): \(reason, privacy: .public); no unique visible window")
+            return false
+        }
+        let activated = target.owner.activate(options: [])
+        logger.info("Single-window activation for \(bundle, privacy: .public): \(reason, privacy: .public); requested=\(activated)")
+        return activated
+    }
+
+    private static func windowRows(scope: CGWindowListOption = .optionOnScreenOnly) -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([scope, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     }
 
     private static func bounds(of row: [String: Any]) -> CGRect? {

@@ -78,6 +78,18 @@ final class SwitcherCoreTests: XCTestCase {
         XCTAssertEqual(Preferences.load(from: store), Preferences())
     }
 
+    func testFallbackActivatesOnlyAnExistingSingleVisibleWindow() {
+        let bounds = CGRect(x: 0, y: 40, width: 1800, height: 1076)
+        let window = (id: 1, bounds: bounds, onScreen: true, hasTitle: false)
+        let offScreenTitleBar = (id: 2, bounds: CGRect(x: 0, y: 0, width: 1800, height: 39), onScreen: false, hasTitle: false)
+        XCTAssertTrue(canActivateSingleWindow(1, among: [offScreenTitleBar, window]))
+        XCTAssertFalse(canActivateSingleWindow(2, among: [offScreenTitleBar, window]))
+        XCTAssertFalse(canActivateSingleWindow(1, among: [offScreenTitleBar]))
+        XCTAssertFalse(canActivateSingleWindow(1, among: [(1, bounds, false, true)]))
+        XCTAssertFalse(canActivateSingleWindow(1, among: [window, (3, bounds, true, false)]))
+        XCTAssertFalse(canActivateSingleWindow(1, among: [window, (3, bounds, false, false)]))
+    }
+
     func testWindowMatchRejectsMissingAmbiguousAndStaleTitles() {
         let bounds = CGRect(x: -20, y: 5, width: 500, height: 360)
         let candidates = [(bounds: bounds, title: "One"), (bounds: bounds, title: "Two")]
