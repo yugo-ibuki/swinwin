@@ -86,7 +86,9 @@ final class Switcher {
     init(settings: Settings) { self.settings = settings }
 
     func refresh() {
+        let previouslyRecording = settings.screenRecording
         settings.refreshPermissions()
+        if previouslyRecording && !settings.screenRecording { finish(commit: false, fade: false) }
         guard settings.accessibility else { stop(); return }
         if let tap, CFMachPortIsValid(tap) {
             if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
@@ -108,10 +110,13 @@ final class Switcher {
             CGEvent.tapEnable(tap: newTap, enable: true)
         }
         settings.setKeyboardActive(tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false)
+        overlay.configurePreviews(includeOtherSpaces: settings.screenRecording && settings.keyboardActive
+                                  ? settings.preferences.otherSpaces && SpaceAccess.isAvailable : nil)
     }
 
     func stop() {
         cancel()
+        overlay.configurePreviews(includeOtherSpaces: nil)
         swallowedKeys.removeAll()
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CFMachPortInvalidate(tap) }

@@ -23,28 +23,79 @@ private enum BlockLayout {
 }
 
 @MainActor
-final class PreviewSourceCache {
+final class PreviewCache {
+    struct ImageKey: Hashable {
+        let id: CGWindowID
+        let pid: pid_t
+        let pixelBudget: Int
+        let windowWidth: Int
+        let windowHeight: Int
+    }
+
     private struct Snapshot {
         let windows: [CGWindowID: SCWindow]
         let expires: ContinuousClock.Instant
-        let includeOtherSpaces: Bool
     }
+    private var includeOtherSpaces: Bool?
     private var snapshot: Snapshot?
+    private var loading: Task<[CGWindowID: SCWindow], any Error>?
+    private var images: [ImageKey: CGImage] = [:]
+    private var expiresImages: Task<Void, Never>?
     private let log = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "previews")
 
-    func windows(includeOtherSpaces: Bool, selected: CGWindowID?) async throws -> [CGWindowID: SCWindow] {
-        let clock = ContinuousClock(), started = clock.now
-        if let snapshot, started < snapshot.expires, snapshot.includeOtherSpaces == includeOtherSpaces,
-           let selected, snapshot.windows[selected] != nil {
+    func configure(includeOtherSpaces: Bool?) {
+        guard self.includeOtherSpaces != includeOtherSpaces else { return }
+        self.includeOtherSpaces = includeOtherSpaces
+        loading?.cancel()
+        loading = nil
+        snapshot = nil
+        expiresImages?.cancel()
+        expiresImages = nil
+        images.removeAll()
+        // Prepare metadata once after permission is granted. No screenshots are taken here.
+        if let includeOtherSpaces { _ = loadSources(includeOtherSpaces: includeOtherSpaces) }
+    }
+
+    func sources(includeOtherSpaces: Bool, selected: CGWindowID?) async throws -> [CGWindowID: SCWindow] {
+        guard self.includeOtherSpaces == includeOtherSpaces else { throw CancellationError() }
+        if let snapshot, ContinuousClock.now < snapshot.expires, let selected, snapshot.windows[selected] != nil {
             return snapshot.windows
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !includeOtherSpaces)
+        let windows = try await loadSources(includeOtherSpaces: includeOtherSpaces).value
         try Task.checkCancellation()
-        let windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
-        let now = clock.now
-        snapshot = Snapshot(windows: windows, expires: now + .seconds(5), includeOtherSpaces: includeOtherSpaces)
-        log.info("Capture sources: \(windows.count) in \(started.duration(to: now), privacy: .public)")
         return windows
+    }
+
+    private func loadSources(includeOtherSpaces: Bool) -> Task<[CGWindowID: SCWindow], any Error> {
+        if let loading { return loading }
+        let task = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.loading = nil } }
+            try Task.checkCancellation()
+            let started = ContinuousClock.now
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !includeOtherSpaces)
+            try Task.checkCancellation()
+            let windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+            let now = ContinuousClock.now
+            self?.snapshot = Snapshot(windows: windows, expires: now + .seconds(60))
+            self?.log.info("Capture sources: \(windows.count) in \(started.duration(to: now), privacy: .public)")
+            return windows
+        }
+        loading = task
+        return task
+    }
+
+    func image(for key: ImageKey) -> CGImage? { images[key] }
+
+    func store(_ image: CGImage, for key: ImageKey) {
+        guard includeOtherSpaces != nil else { return }
+        if images[key] == nil, images.count >= 24, let first = images.keys.first { images[first] = nil }
+        images[key] = image
+        guard expiresImages == nil else { return }
+        expiresImages = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            self?.images.removeAll()
+            self?.expiresImages = nil
+        }
     }
 }
 
@@ -68,7 +119,7 @@ final class OverlayModel: ObservableObject {
         let visibleCount: Int
         let scale: CGFloat
         let includeOtherSpaces: Bool
-        let sourceCache: PreviewSourceCache
+        let cache: PreviewCache
     }
     private var captureOptions: CaptureOptions?
     private var sources: [CGWindowID: SCWindow]?
@@ -84,14 +135,30 @@ final class OverlayModel: ObservableObject {
         self.highQuality = highQuality
     }
 
-    func loadPreviews(visibleCount: Int, scale: CGFloat, includeOtherSpaces: Bool, sourceCache: PreviewSourceCache) {
-        captureOptions = CaptureOptions(visibleCount: visibleCount, scale: scale, includeOtherSpaces: includeOtherSpaces,
-                                        sourceCache: sourceCache)
+    func loadPreviews(visibleCount: Int, scale: CGFloat, includeOtherSpaces: Bool, cache: PreviewCache) {
+        captureOptions = CaptureOptions(visibleCount: visibleCount, scale: scale, includeOtherSpaces: includeOtherSpaces, cache: cache)
         schedulePreviews()
     }
 
+    private func nearbyWindows(count: Int) -> [WindowInfo] {
+        guard let center = windows.firstIndex(where: { $0.id == selected }) else { return [] }
+        let lower = max(0, center - count), upper = min(windows.count - 1, center + count)
+        return (lower...upper).sorted { abs($0 - center) < abs($1 - center) }.map { windows[$0] }
+    }
+
+    private func imageKey(_ window: WindowInfo, scale: CGFloat) -> PreviewCache.ImageKey {
+        let factor = highQuality ? max(1, scale) : 1
+        return PreviewCache.ImageKey(id: window.id, pid: window.pid, pixelBudget: Int((cardWidth - 16) * factor),
+                                     windowWidth: Int(window.bounds.width), windowHeight: Int(window.bounds.height))
+    }
+
     private func schedulePreviews() {
-        guard captureTask == nil, selected != nil, let options = captureOptions else { return }
+        guard selected != nil, let options = captureOptions else { return }
+        let cached = nearbyWindows(count: options.visibleCount).compactMap { window in
+            previews[window.id] == nil ? options.cache.image(for: imageKey(window, scale: options.scale)).map { (window.id, $0) } : nil
+        }
+        if !cached.isEmpty { previews.merge(Dictionary(uniqueKeysWithValues: cached)) { current, _ in current } }
+        guard captureTask == nil else { return }
         captureTask = Task { [weak self] in
             await self?.capturePreviews(options)
         }
@@ -102,7 +169,7 @@ final class OverlayModel: ObservableObject {
         guard !Task.isCancelled else { return }
         if sources == nil {
             do {
-                sources = try await options.sourceCache.windows(includeOtherSpaces: options.includeOtherSpaces, selected: selected)
+                sources = try await options.cache.sources(includeOtherSpaces: options.includeOtherSpaces, selected: selected)
             } catch {
                 guard !Task.isCancelled else { return }
                 let failure = error as NSError
@@ -111,18 +178,17 @@ final class OverlayModel: ObservableObject {
             }
         }
         guard let sources, !sources.isEmpty else { return }
-        while !Task.isCancelled, let center = windows.firstIndex(where: { $0.id == selected }) {
-            let lower = max(0, center - options.visibleCount), upper = min(windows.count - 1, center + options.visibleCount)
-            let nearby = (lower...upper).sorted { abs($0 - center) < abs($1 - center) }
-            let nearbyIDs = Set(nearby.map { windows[$0].id })
+        while !Task.isCancelled {
+            let nearby = nearbyWindows(count: options.visibleCount)
+            let nearbyIDs = Set(nearby.map(\.id))
             let evicted = previews.keys.filter { !nearbyIDs.contains($0) }
             if !evicted.isEmpty {
                 previews = previews.filter { nearbyIDs.contains($0.key) }
                 attempted.subtract(evicted)
             }
             // Idle until selection or page changes rather than polling on a timer.
-            guard let next = nearby.first(where: { !attempted.contains(windows[$0].id) }) else { return }
-            let window = windows[next], id = window.id
+            guard let window = nearby.first(where: { !attempted.contains($0.id) }) else { return }
+            let id = window.id
             attempted.insert(id)
             guard let source = sources[id], source.owningApplication?.processID == window.pid,
                   source.frame.width > 0, source.frame.height > 0 else {
@@ -142,6 +208,7 @@ final class OverlayModel: ObservableObject {
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
                 guard !Task.isCancelled else { return }
                 previews[id] = image
+                options.cache.store(image, for: imageKey(window, scale: options.scale))
                 previewLog.info("Thumbnail published for window \(id): \(image.width)x\(image.height), capture=\(started.duration(to: clock.now), privacy: .public)")
             } catch {
                 guard !Task.isCancelled else { return }
@@ -334,7 +401,11 @@ private final class OverlayBackdrop: NSVisualEffectView {
 final class Overlay {
     private var panel: NSPanel?
     private var reusablePanel: NSPanel?
-    private let previewSources = PreviewSourceCache()
+    private let previewCache = PreviewCache()
+
+    func configurePreviews(includeOtherSpaces: Bool?) {
+        previewCache.configure(includeOtherSpaces: includeOtherSpaces)
+    }
 
     private func makePanel(frame: CGRect) -> NSPanel {
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -351,6 +422,11 @@ final class Overlay {
 
     func show(_ model: OverlayModel, on screen: NSScreen, appearance: String, capture: Bool, includeOtherSpaces: Bool) {
         let frame = frame(for: model, on: screen)
+        configurePreviews(includeOtherSpaces: capture ? includeOtherSpaces : nil)
+        if capture {
+            model.loadPreviews(visibleCount: Int(ceil(screen.visibleFrame.width / (model.cardWidth + 8))),
+                               scale: screen.backingScaleFactor, includeOtherSpaces: includeOtherSpaces, cache: previewCache)
+        }
         let panel = reusablePanel ?? makePanel(frame: frame)
         reusablePanel = nil
         panel.appearance = appearance == "system" ? nil : NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
@@ -360,10 +436,6 @@ final class Overlay {
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
         self.panel = panel
-        if capture {
-            model.loadPreviews(visibleCount: Int(ceil(screen.visibleFrame.width / (model.cardWidth + 8))),
-                               scale: screen.backingScaleFactor, includeOtherSpaces: includeOtherSpaces, sourceCache: previewSources)
-        }
     }
 
     func updatePage(_ model: OverlayModel, on screen: NSScreen) {
