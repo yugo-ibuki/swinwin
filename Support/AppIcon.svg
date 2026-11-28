@@ -15,13 +15,19 @@
   <rect x="80" y="94" width="864" height="862" rx="196" fill="#100a19" opacity=".5"/>
   <rect x="80" y="74" width="864" height="862" rx="196" fill="url(#shell)" stroke="#64466d" stroke-width="8"/>
   <rect x="103" y="97" width="818" height="816" rx="174" fill="none" stroke="#f2ceef" stroke-opacity=".13" stroke-width="4"/>
-  <g fill="none" stroke="#c89ccb" stroke-width="12" stroke-linecap="round">
-    <path d="M225 522V298a73 73 0 0 1 73-73h291" opacity=".32"/>
-    <path d="M799 502v224a73 73 0 0 1-73 73H435" opacity=".36"/>
+  <g transform="translate(512 512) skewX(-13) translate(-512 -512)">
+    <g fill="none" stroke="#c89ccb" stroke-width="12" stroke-linecap="round">
+      <path d="M225 364v-66a73 73 0 0 1 73-73h291" opacity=".32"/>
+      <path d="M799 654v72a73 73 0 0 1-73 73H435" opacity=".36"/>
+    </g>
+    <g fill="none" stroke-linecap="round">
+      <path d="M163 401h69m-45 49h42" stroke="#ffb987" stroke-width="15" opacity=".62"/>
+      <path d="M793 622h69m-66-49h42" stroke="#f07c90" stroke-width="15" opacity=".62"/>
+    </g>
+    <path d="M708 313H420c-76 0-124 43-124 101s50 100 119 100h193c71 0 121 40 121 99s-52 103-125 103H316"
+          fill="none" stroke="#160f23" stroke-width="114" stroke-linecap="round" transform="translate(0 15)" opacity=".68"/>
+    <path d="M708 313H420c-76 0-124 43-124 101s50 100 119 100h193c71 0 121 40 121 99s-52 103-125 103H316"
+          fill="none" stroke="url(#ribbon)" stroke-width="106" stroke-linecap="round"/>
+    <path d="M705 313h-45m-341 403h45" fill="none" stroke="#412748" stroke-width="16" stroke-linecap="round"/>
   </g>
-  <path d="M708 313H420c-76 0-124 43-124 101s50 100 119 100h193c71 0 121 40 121 99s-52 103-125 103H316"
-        fill="none" stroke="#160f23" stroke-width="114" stroke-linecap="round" transform="translate(0 15)" opacity=".68"/>
-  <path d="M708 313H420c-76 0-124 43-124 101s50 100 119 100h193c71 0 121 40 121 99s-52 103-125 103H316"
-        fill="none" stroke="url(#ribbon)" stroke-width="106" stroke-linecap="round"/>
-  <path d="M705 313h-45m-341 403h45" fill="none" stroke="#412748" stroke-width="16" stroke-linecap="round"/>
 </svg>
