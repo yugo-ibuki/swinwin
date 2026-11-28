@@ -67,6 +67,7 @@ final class Switcher {
 
     private let overlay = Overlay()
     private var displayAnchor: DisplayAnchor?
+    private var pendingWindowClick: CGPoint?
     private var windowOrder = StableWindowOrder<WindowIdentity>()
     private var preferWindowID = Set<WindowIdentity>()
     private var tap: CFMachPort?
@@ -120,7 +121,10 @@ final class Switcher {
     }
 
     func cancel(preserveDisplayAnchor: Bool = false) {
-        if !preserveDisplayAnchor { displayAnchor = nil }
+        if !preserveDisplayAnchor {
+            displayAnchor = nil
+            pendingWindowClick = nil
+        }
         pendingFocus = nil
         movingBetweenSpaces = false
         finish(commit: false, fade: false)
@@ -139,8 +143,11 @@ final class Switcher {
             return false
         }
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            // A click outside the switcher can make another window of the same app key.
-            if session == nil { displayAnchor = nil }
+            // Record the Quartz point now, but inspect the window list only after the click was delivered.
+            if session == nil {
+                displayAnchor = nil
+                pendingWindowClick = type == .leftMouseDown ? event.location : nil
+            }
             return false
         }
         if type == .flagsChanged {
@@ -195,7 +202,17 @@ final class Switcher {
             visibleWindows.first { $0.pid == frontPID && WindowIdentity(pid: $0.pid, id: $0.id) == anchor.window }
         }
         if focusedBySwitcher == nil { displayAnchor = nil }
-        let front = focusedBySwitcher ?? visibleWindows.first { $0.pid == frontPID }
+        let clicked = pendingWindowClick.flatMap { point in
+            frontPID.flatMap { pid in
+                windowAfterClick(at: point, among: visibleWindows, frontApp: pid, appOf: \.pid, boundsOf: \.bounds)
+            }
+        }
+        pendingWindowClick = nil
+        if let clicked {
+            windowOrder.promote(WindowIdentity(pid: clicked.pid, id: clicked.id))
+            performanceLog.info("Mouse click promoted window \(clicked.id) (pid \(clicked.pid))")
+        }
+        let front = clicked ?? focusedBySwitcher ?? visibleWindows.first { $0.pid == frontPID }
         let windows = windowOrder.sort(visibleWindows) { WindowIdentity(pid: $0.pid, id: $0.id) }
         let location = NSEvent.mouseLocation
         let pointer = displays.first { $0.screen.frame.contains(location) }?.id
@@ -475,7 +492,7 @@ final class Switcher {
             guard let self, self.pendingFocus == ticket else { return }
             let clock = ContinuousClock(), started = clock.now
             let requested = WindowAccess.requestFocusByID(window)
-            self.performanceLog.info("Cached window ID focus: request=\(started.duration(to: clock.now), privacy: .public); accepted=\(requested)")
+            self.performanceLog.info("Cached window ID focus (window \(window.id), pid \(window.pid)): request=\(started.duration(to: clock.now), privacy: .public); accepted=\(requested)")
             if requested {
                 self.completeFocus(window, from: sourceDisplay, requested: true)
             } else {
@@ -498,7 +515,7 @@ final class Switcher {
                 let result = WindowAccess.focus(window, resolved: resolved)
                 let requestedAt = clock.now
                 let requested = result != .rejected
-                self.performanceLog.info("Focus: lookup=\(started.duration(to: resolvedAt), privacy: .public); main queue=\(resolvedAt.duration(to: focusing), privacy: .public); request=\(focusing.duration(to: requestedAt), privacy: .public); accepted=\(requested)")
+                self.performanceLog.info("Focus (window \(id), pid \(pid)): lookup=\(started.duration(to: resolvedAt), privacy: .public); main queue=\(resolvedAt.duration(to: focusing), privacy: .public); request=\(focusing.duration(to: requestedAt), privacy: .public); accepted=\(requested)")
                 if result == .requestedByIDAfterAXFailure {
                     if self.preferWindowID.count >= 128 { self.preferWindowID.removeAll(keepingCapacity: true) }
                     self.preferWindowID.insert(WindowIdentity(pid: pid, id: id))

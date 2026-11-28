@@ -39,6 +39,15 @@ public func eligibleWindows<Window, App: Equatable, Screen: Equatable>(
     }
 }
 
+/// The list is front-to-back. A hit on a different app is not evidence that our front app changed windows.
+public func windowAfterClick<Window, App: Equatable>(
+    at point: CGPoint, among windows: [Window], frontApp: App,
+    appOf: (Window) -> App, boundsOf: (Window) -> CGRect
+) -> Window? {
+    guard let hit = windows.first(where: { boundsOf($0).contains(point) }), appOf(hit) == frontApp else { return nil }
+    return hit
+}
+
 /// Remember window order without treating app-wide z-order changes as individual selections.
 public struct StableWindowOrder<ID: Hashable> {
     private var rank: [ID: Int] = [:]
@@ -48,7 +57,7 @@ public struct StableWindowOrder<ID: Hashable> {
     public init() {}
 
     public mutating func promote(_ id: ID) {
-        guard let current = rank[id], current != frontRank else { return }
+        guard rank[id] != frontRank else { return }
         frontRank -= 1
         rank[id] = frontRank
     }

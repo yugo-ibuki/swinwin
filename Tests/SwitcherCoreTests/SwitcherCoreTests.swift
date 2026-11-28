@@ -23,6 +23,29 @@ final class SwitcherCoreTests: XCTestCase {
         XCTAssertNil(Selection<Int>(candidates: []))
     }
 
+    func testMouseClickPromotesOnlyTheHitWindowAndTabSelectsThePreviousOne() {
+        struct Window { let id: Int; let app: Int; let bounds: CGRect }
+        let left = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let right = CGRect(x: 100, y: 0, width: 100, height: 100)
+        let sibling = Window(id: 1, app: 1, bounds: left)
+        let previous = Window(id: 2, app: 2, bounds: right)
+        let clicked = Window(id: 3, app: 1, bounds: right)
+        let point = CGPoint(x: 150, y: 50)
+        var order = StableWindowOrder<Int>()
+        XCTAssertEqual(order.sort([previous, sibling], id: \.id).map(\.id), [2, 1])
+
+        // The clicked window is new, and the same app has a sibling higher in global z-order.
+        let visible = [sibling, clicked, previous]
+        let hit = windowAfterClick(at: point, among: visible, frontApp: 1, appOf: \.app, boundsOf: \.bounds)
+        XCTAssertEqual(hit?.id, 3)
+        if let hit { order.promote(hit.id) }
+        let candidates = order.sort(visible, id: \.id).map(\.id)
+        XCTAssertEqual(candidates, [3, 2, 1])
+        XCTAssertEqual(Selection(candidates: candidates, current: hit?.id)?.selected, 2)
+        XCTAssertNil(windowAfterClick(at: point, among: [sibling, previous, clicked], frontApp: 1,
+                                      appOf: \.app, boundsOf: \.bounds))
+    }
+
     func testOnlySelectedWindowGoesFirstWhenAnAppRaisesItsWindows() {
         var order = StableWindowOrder<Int>()
         XCTAssertEqual(order.sort([1, 2, 3, 4], id: { $0 }), [1, 2, 3, 4])
