@@ -68,6 +68,7 @@ final class Switcher {
     private let overlay = Overlay()
     private var displayAnchor: DisplayAnchor?
     private var windowOrder = StableWindowOrder<WindowIdentity>()
+    private var preferWindowID = Set<WindowIdentity>()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var session: Session?
@@ -464,28 +465,56 @@ final class Switcher {
     }
 
     private func resolveAndFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
+        let identity = WindowIdentity(pid: window.pid, id: window.id)
+        guard preferWindowID.contains(identity) else {
+            resolveAndFocusUsingAX(window, from: sourceDisplay, ticket: ticket)
+            return
+        }
+        // Even the short WindowServer path must not run inside the keyboard event tap.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingFocus == ticket else { return }
+            let clock = ContinuousClock(), started = clock.now
+            let requested = WindowAccess.requestFocusByID(window)
+            self.performanceLog.info("Cached window ID focus: request=\(started.duration(to: clock.now), privacy: .public); accepted=\(requested)")
+            if requested {
+                self.completeFocus(window, from: sourceDisplay, requested: true)
+            } else {
+                self.preferWindowID.remove(identity)
+                self.resolveAndFocusUsingAX(window, from: sourceDisplay, ticket: ticket)
+            }
+        }
+    }
+
+    private func resolveAndFocusUsingAX(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
         let pid = window.pid, id = window.id
-        let clock = ContinuousClock()
-        let started = clock.now
+        let clock = ContinuousClock(), started = clock.now
         // AX lookups can block on an unresponsive app. Never perform them inside the event tap.
         focusQueue.async { [weak self] in
             let resolved = WindowAccess.resolveFocus(id: id, pid: pid)
             let resolvedAt = clock.now
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.pendingFocus == ticket else { return }
-                self.pendingFocus = nil
-                self.movingBetweenSpaces = false
                 let focusing = clock.now
-                let requested = WindowAccess.focus(window, resolved: resolved)
+                let result = WindowAccess.focus(window, resolved: resolved)
                 let requestedAt = clock.now
+                let requested = result != .rejected
                 self.performanceLog.info("Focus: lookup=\(started.duration(to: resolvedAt), privacy: .public); main queue=\(resolvedAt.duration(to: focusing), privacy: .public); request=\(focusing.duration(to: requestedAt), privacy: .public); accepted=\(requested)")
-                if requested {
-                    let identity = WindowIdentity(pid: pid, id: id)
-                    self.windowOrder.promote(identity)
-                    let previous = sourceDisplay == window.displayID ? self.displayAnchor?.previousDisplay : sourceDisplay
-                    self.displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
+                if result == .requestedByIDAfterAXFailure {
+                    if self.preferWindowID.count >= 128 { self.preferWindowID.removeAll(keepingCapacity: true) }
+                    self.preferWindowID.insert(WindowIdentity(pid: pid, id: id))
                 }
+                self.completeFocus(window, from: sourceDisplay, requested: requested)
             }
         }
+    }
+
+    private func completeFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, requested: Bool) {
+        pendingFocus = nil
+        movingBetweenSpaces = false
+        guard requested else { return }
+        let identity = WindowIdentity(pid: window.pid, id: window.id)
+        windowOrder.promote(identity)
+        let previous = sourceDisplay == window.displayID ? displayAnchor?.previousDisplay : sourceDisplay
+        displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
     }
 }

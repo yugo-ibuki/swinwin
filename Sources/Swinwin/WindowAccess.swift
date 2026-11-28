@@ -116,14 +116,25 @@ struct WindowAccess {
         return FocusTarget(app: app, window: windows[index].0, fingerprint: (liveBounds, liveTitle))
     }
 
+    enum FocusRequestResult: Equatable {
+        case rejected
+        case requested
+        case requestedByIDAfterAXFailure
+    }
+
     @MainActor
-    static func focus(_ target: WindowInfo, resolved: FocusTarget?) -> Bool {
-        guard AXIsProcessTrusted(), !target.owner.isTerminated else { return false }
+    static func requestFocusByID(_ target: WindowInfo) -> Bool {
+        AXIsProcessTrusted() && SpaceAccess.requestVisibleFocus(target)
+    }
+
+    @MainActor
+    static func focus(_ target: WindowInfo, resolved: FocusTarget?) -> FocusRequestResult {
+        guard AXIsProcessTrusted(), !target.owner.isTerminated else { return .rejected }
         let rows = windowRows()
         guard let live = rows.first(where: { row in
             (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id &&
             (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid
-        }) else { return false }
+        }) else { return .rejected }
         let validated: FocusTarget?
         if let fingerprint = resolved?.fingerprint,
            bounds(of: live) != fingerprint.bounds || (live[kCGWindowName as String] as? String ?? "") != fingerprint.title {
@@ -134,7 +145,7 @@ struct WindowAccess {
         // AXFrontmost and app activation can also bring sibling windows forward on other displays.
         // When that is possible, use the exact window ID and never fall back to app-wide activation.
         if hasSiblingOnAnotherDisplay(target, live: live, rows: rows) {
-            return focusByWindowID(target, resolved: validated)
+            return focusByWindowID(target, resolved: validated) ? .requested : .rejected
         }
         guard let resolved = validated else {
             return focusFallback(target, resolved: nil, reason: resolved == nil ? "AX window not found" : "AX window changed")
@@ -147,11 +158,11 @@ struct WindowAccess {
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         if !target.owner.isActive {
             if AXUIElementSetAttributeValue(resolved.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
-                guard target.owner.activate() else { return false }
+                guard target.owner.activate() else { return .rejected }
             }
         }
         AXUIElementSetAttributeValue(resolved.app, kAXFocusedWindowAttribute as CFString, window)
-        return true
+        return .requested
     }
 
     @MainActor
@@ -171,9 +182,9 @@ struct WindowAccess {
     }
 
     @MainActor
-    private static func focusFallback(_ target: WindowInfo, resolved: FocusTarget?, reason: String) -> Bool {
-        if activateSingleWindow(target, reason: reason) { return true }
-        return focusByWindowID(target, resolved: resolved)
+    private static func focusFallback(_ target: WindowInfo, resolved: FocusTarget?, reason: String) -> FocusRequestResult {
+        if activateSingleWindow(target, reason: reason) { return .requested }
+        return focusByWindowID(target, resolved: resolved) ? .requestedByIDAfterAXFailure : .rejected
     }
 
     @MainActor
