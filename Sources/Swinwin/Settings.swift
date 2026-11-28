@@ -79,21 +79,50 @@ final class Settings: ObservableObject {
 
 @MainActor
 struct SettingsView: View {
+    private enum Tab: String, CaseIterable, Identifiable {
+        case general = "一般"
+        case appSwitcher = "App Switcher"
+        case appearance = "外観"
+        case permissions = "権限"
+        case about = "情報"
+
+        var id: Self { self }
+    }
+
     @ObservedObject var settings: Settings
+    @State private var tab: Tab = .general
     @State private var confirmReset = false
 
     var body: some View {
-        TabView {
-            general.tabItem { Label("一般", systemImage: "gear") }
-            Form {
-                Text("macOS 標準のアプリ切り替え画面にプレビューを追加する機能は未実装です。⌘ Tab は「一般」の全ウィンドウ切り替えで使います。")
-                    .foregroundStyle(.secondary)
-            }.formStyle(.grouped).tabItem { Label("App Switcher", systemImage: "app") }
-            appearance.tabItem { Label("外観", systemImage: "paintbrush") }
-            permissions.tabItem { Label("権限", systemImage: "lock.shield") }
-            about.tabItem { Label("情報", systemImage: "info.circle") }
+        VStack(spacing: 0) {
+            Picker("設定タブ", selection: $tab) {
+                ForEach(Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.large)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            Divider()
+            Group {
+                switch tab {
+                case .general: general
+                case .appSwitcher: appSwitcher
+                case .appearance: appearance
+                case .permissions: permissions
+                case .about: about
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 560, height: 500)
+    }
+
+    private var appSwitcher: some View {
+        Form {
+            Text("macOS 標準のアプリ切り替え画面にプレビューを追加する機能は未実装です。⌘ Tab は「一般」の全ウィンドウ切り替えで使います。")
+                .foregroundStyle(.secondary)
+        }.formStyle(.grouped)
     }
 
     private var general: some View {
