@@ -24,6 +24,35 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(pager.selected, 1)
     }
 
+    func testOverviewPreservesSelectionAndCommitsToOwningPage() {
+        var pager = SpacePager(currentPage: 2, windows: [21, 22], currentWindow: 21, direction: 1)
+        pager.setPages([(1, [11, 21]), (2, [21, 22]), (3, [31])])
+        pager.toggleOverview()
+        XCTAssertEqual(pager.overviewCandidates, [21, 22, 31, 11])
+        XCTAssertEqual(pager.selected, 22)
+        pager.advanceWindow(1)
+        XCTAssertEqual(pager.selected, 31)
+        XCTAssertEqual(pager.pageContaining(31), 3)
+        XCTAssertEqual(pager.pageContaining(11), 1)
+        pager.toggleOverview()
+        XCTAssertNil(pager.overviewCandidates)
+        XCTAssertEqual(pager.page, 3)
+        XCTAssertEqual(pager.selected, 31)
+    }
+
+    func testOverviewCanStartOnAnEmptyPageAndPageKeysLeaveIt() {
+        var pager = SpacePager(currentPage: 0, windows: [], currentWindow: Optional<Int>.none, direction: 1)
+        pager.toggleOverview()
+        XCTAssertNil(pager.overviewCandidates)
+        pager.setPages([(0, []), (1, [11]), (2, [21])])
+        pager.toggleOverview()
+        XCTAssertEqual(pager.selected, 11)
+        pager.changePage(1)
+        XCTAssertNil(pager.overviewCandidates)
+        XCTAssertEqual(pager.page, 2)
+        XCTAssertEqual(pager.selected, 21)
+    }
+
     func testEmptyCurrentSpaceDoesNotSelectARemoteWindowUntilNavigation() {
         var pager = SpacePager(currentPage: 0, windows: [], currentWindow: Optional<Int>.none, direction: 1)
         XCTAssertFalse(pager.canChangePage)

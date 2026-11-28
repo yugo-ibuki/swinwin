@@ -6,6 +6,7 @@ import SwiftUI
 final class OverlayModel: ObservableObject {
     @Published var windows: [WindowInfo]
     @Published var pageTitle: String?
+    @Published var originLabels: [CGWindowID: String] = [:]
     @Published var canChangePage = false
     let cardWidth: CGFloat
     let showIcons: Bool
@@ -146,6 +147,14 @@ struct OverlayView: View {
             }
             .frame(width: model.cardWidth - 16, height: model.cardWidth * 0.62)
             .clipped()
+            .overlay(alignment: .topTrailing) {
+                if let origin = model.originLabels[window.id] {
+                    Text(origin).font(.system(size: 9, weight: .medium)).lineLimit(1)
+                        .padding(.horizontal, 5).padding(.vertical, 3)
+                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+                        .padding(4)
+                }
+            }
             Text(window.label).font(.system(size: 12, weight: selected ? .semibold : .regular))
                 .lineLimit(1).truncationMode(.middle).frame(width: model.cardWidth - 16, height: 18)
         }

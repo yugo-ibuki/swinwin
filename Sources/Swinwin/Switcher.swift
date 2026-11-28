@@ -23,6 +23,12 @@ final class Switcher {
         let windows: [WindowInfo]
     }
 
+    private enum Navigation {
+        case window(Int)
+        case page(Int)
+        case overview
+    }
+
     private final class Session {
         let modifier: CGEventFlags
         let display: Display
@@ -31,7 +37,7 @@ final class Switcher {
         var pager: SpacePager<PageID, CGWindowID>
         var pages: [Page]
         var loadingSpaces: Bool
-        var queuedSpaceSteps = 0
+        var queuedNavigation: [Navigation] = []
 
         init(modifier: CGEventFlags, display: Display, baseDisplay: CGDirectDisplayID?, model: OverlayModel, current: Page,
              front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
@@ -152,6 +158,9 @@ final class Switcher {
                 guard session.model.pageTitle != nil else { return false }
                 let previous = key == Int64(kVK_UpArrow) || key == Int64(kVK_ANSI_A)
                 changePage(session, direction: previous ? -1 : 1)
+            case kVK_ANSI_W:
+                // Only consume W during the switcher; Command-W works normally everywhere else.
+                if !repeating { toggleOverview(session) }
             case kVK_Escape: finish(commit: false)
             default: return false
             }
@@ -287,28 +296,54 @@ final class Switcher {
         }
         session.pages = pages
         session.pager.setPages(pages.map { ($0.id, $0.windows.map(\.id)) })
-        let steps = session.queuedSpaceSteps % pages.count
-        for _ in 0..<abs(steps) { session.pager.changePage(steps) }
+        for action in session.queuedNavigation {
+            switch action {
+            case let .window(direction): session.pager.advanceWindow(direction)
+            case let .page(direction): session.pager.changePage(direction)
+            case .overview: session.pager.toggleOverview()
+            }
+        }
+        session.queuedNavigation.removeAll()
         showPage(session)
     }
 
     private func changePage(_ session: Session, direction: Int) {
-        if session.loadingSpaces { session.queuedSpaceSteps += direction; return }
+        if session.loadingSpaces { session.queuedNavigation.append(.page(direction)); return }
         guard session.pager.canChangePage else { return }
         session.pager.changePage(direction)
         showPage(session)
     }
 
+    private func toggleOverview(_ session: Session) {
+        if session.loadingSpaces { session.queuedNavigation.append(.overview); return }
+        guard session.pager.canChangePage else { return }
+        session.pager.toggleOverview()
+        showPage(session)
+    }
+
     private func showPage(_ session: Session) {
-        guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }
-        session.model.windows = page.windows
+        if let overview = session.pager.overviewCandidates {
+            let entries = session.pages.flatMap { page in page.windows.map { ($0.id, ($0, page.title)) } }
+            let byID = Dictionary(entries, uniquingKeysWith: { first, _ in first })
+            session.model.windows = overview.compactMap { byID[$0]?.0 }
+            session.model.originLabels = byID.mapValues { $0.1 }
+            session.model.pageTitle = "すべての候補（W で戻る）"
+        } else {
+            guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }
+            session.model.windows = page.windows
+            session.model.originLabels = [:]
+            session.model.pageTitle = page.title
+        }
         session.model.selected = session.pager.selected
-        session.model.pageTitle = page.title
         session.model.canChangePage = session.pager.canChangePage
         overlay.updatePage(session.model, on: session.display.screen)
     }
 
     private func advance(_ session: Session, direction: Int) {
+        if session.loadingSpaces, !session.queuedNavigation.isEmpty {
+            session.queuedNavigation.append(.window(direction))
+            return
+        }
         session.pager.advanceWindow(direction)
         session.model.selected = session.pager.selected
     }
@@ -321,12 +356,13 @@ final class Switcher {
         session.model.stop()
         overlay.hide(fade: fade && settings.preferences.fadeOut)
         // Never commit a window on the current page if the requested page didn't load in time.
-        guard commit, !session.loadingSpaces || session.queuedSpaceSteps == 0 || chosen != nil,
+        guard commit, !session.loadingSpaces || session.queuedNavigation.isEmpty || chosen != nil,
               let id = chosen ?? session.pager.selected,
+              let origin = session.pager.pageContaining(id),
               let window = session.model.windows.first(where: { $0.id == id }) else { return }
         let ticket = UUID()
         pendingFocus = ticket
-        if case let .offSpace(space, displayID) = session.pager.page {
+        if case let .offSpace(space, displayID) = origin {
             focusAcrossSpaces(window, space: space, displayID: displayID, from: session.baseDisplay, ticket: ticket)
         } else {
             resolveAndFocus(window, from: session.baseDisplay, ticket: ticket)

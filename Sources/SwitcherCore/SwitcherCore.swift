@@ -92,6 +92,10 @@ public struct Selection<ID: Equatable> {
     public mutating func advance(_ direction: Int) {
         index = (index + (direction < 0 ? -1 : 1) + candidates.count) % candidates.count
     }
+
+    public mutating func select(_ candidate: ID) {
+        if let match = candidates.firstIndex(of: candidate) { index = match }
+    }
 }
 
 /// App activation is a safe fallback only if it cannot choose a different normal window.

@@ -143,7 +143,7 @@ struct SettingsView: View {
                 Toggle("他の Space のウィンドウを含める（試験的）", isOn: $settings.preferences.otherSpaces)
                     .disabled(!SpaceAccess.isAvailable)
                 if settings.preferences.otherScreens || (settings.preferences.otherSpaces && SpaceAccess.isAvailable) {
-                    Text("切り替え中は A / D（または ↑ / ↓）でページを移り、Tab でウィンドウを選びます。")
+                    Text("切り替え中は A / D（または ↑ / ↓）でページを移り、W ですべての候補をまとめて表示できます。Tab でウィンドウを選びます。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

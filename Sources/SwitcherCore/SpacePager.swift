@@ -30,10 +30,11 @@ public func nextSpaceStep<ID: Equatable>(from current: ID, toward target: ID, in
 }
 
 /// Navigation among Space pages and within a page are separate operations.
-public struct SpacePager<Page: Hashable, Window: Equatable> {
+public struct SpacePager<Page: Hashable, Window: Hashable> {
     public private(set) var page: Page
     private var order: [Page]
     private var selections: [Page: Selection<Window>] = [:]
+    private var overview: Selection<Window>?
 
     public init(currentPage: Page, windows: [Window], currentWindow: Window?, direction: Int) {
         page = currentPage
@@ -41,8 +42,32 @@ public struct SpacePager<Page: Hashable, Window: Equatable> {
         selections[currentPage] = Selection(candidates: windows, current: currentWindow, direction: direction)
     }
 
-    public var selected: Window? { selections[page]?.selected }
+    public var selected: Window? { overview?.selected ?? selections[page]?.selected }
     public var canChangePage: Bool { order.count > 1 }
+    public var overviewCandidates: [Window]? { overview?.candidates }
+
+    public func pageContaining(_ window: Window) -> Page? {
+        if selections[page]?.candidates.contains(window) == true { return page }
+        return order.first { selections[$0]?.candidates.contains(window) == true }
+    }
+
+    public mutating func toggleOverview() {
+        if let overview {
+            self.overview = nil
+            if let origin = pageContaining(overview.selected) {
+                page = origin
+                selections[origin]?.select(overview.selected)
+            }
+            return
+        }
+        guard canChangePage, let index = order.firstIndex(of: page) else { return }
+        let pages = order[index...] + order[..<index]
+        var seen = Set<Window>()
+        let windows = pages.flatMap { selections[$0]?.candidates ?? [] }.filter { seen.insert($0).inserted }
+        var selection = Selection(candidates: windows)
+        if let selected { selection?.select(selected) }
+        overview = selection
+    }
 
     public mutating func setPages(_ pages: [(Page, [Window])]) {
         guard pages.contains(where: { $0.0 == page }) else { return }
@@ -53,9 +78,13 @@ public struct SpacePager<Page: Hashable, Window: Equatable> {
     }
 
     public mutating func changePage(_ direction: Int) {
+        if overview != nil { toggleOverview() }
         guard let index = order.firstIndex(of: page) else { return }
         page = order[(index + (direction < 0 ? -1 : 1) + order.count) % order.count]
     }
 
-    public mutating func advanceWindow(_ direction: Int) { selections[page]?.advance(direction) }
+    public mutating func advanceWindow(_ direction: Int) {
+        if overview != nil { overview?.advance(direction) }
+        else { selections[page]?.advance(direction) }
+    }
 }
