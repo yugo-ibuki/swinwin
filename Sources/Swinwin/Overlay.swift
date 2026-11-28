@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import ScreenCaptureKit
 import SwiftUI
 
@@ -22,6 +23,32 @@ private enum BlockLayout {
 }
 
 @MainActor
+final class PreviewSourceCache {
+    private struct Snapshot {
+        let windows: [CGWindowID: SCWindow]
+        let expires: ContinuousClock.Instant
+        let includeOtherSpaces: Bool
+    }
+    private var snapshot: Snapshot?
+    private let log = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "previews")
+
+    func windows(includeOtherSpaces: Bool, selected: CGWindowID?) async throws -> [CGWindowID: SCWindow] {
+        let clock = ContinuousClock(), started = clock.now
+        if let snapshot, started < snapshot.expires, snapshot.includeOtherSpaces == includeOtherSpaces,
+           let selected, snapshot.windows[selected] != nil {
+            return snapshot.windows
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !includeOtherSpaces)
+        try Task.checkCancellation()
+        let windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        let now = clock.now
+        snapshot = Snapshot(windows: windows, expires: now + .seconds(5), includeOtherSpaces: includeOtherSpaces)
+        log.info("Capture sources: \(windows.count) in \(started.duration(to: now), privacy: .public)")
+        return windows
+    }
+}
+
+@MainActor
 final class OverlayModel: ObservableObject {
     @Published var windows: [WindowInfo] { didSet { schedulePreviews() } }
     @Published var pageTitle: String?
@@ -34,12 +61,14 @@ final class OverlayModel: ObservableObject {
     var onClick: ((CGWindowID) -> Void)?
     var onPageChange: ((Int) -> Void)?
     @Published var selected: CGWindowID? { didSet { schedulePreviews() } }
-    @Published private(set) var previews: [CGWindowID: NSImage] = [:]
+    @Published private(set) var previews: [CGWindowID: CGImage] = [:]
+    private let previewLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "previews")
 
     private struct CaptureOptions {
         let visibleCount: Int
         let scale: CGFloat
         let includeOtherSpaces: Bool
+        let sourceCache: PreviewSourceCache
     }
     private var captureOptions: CaptureOptions?
     private var sources: [CGWindowID: SCWindow]?
@@ -55,8 +84,9 @@ final class OverlayModel: ObservableObject {
         self.highQuality = highQuality
     }
 
-    func loadPreviews(visibleCount: Int, scale: CGFloat, includeOtherSpaces: Bool) {
-        captureOptions = CaptureOptions(visibleCount: visibleCount, scale: scale, includeOtherSpaces: includeOtherSpaces)
+    func loadPreviews(visibleCount: Int, scale: CGFloat, includeOtherSpaces: Bool, sourceCache: PreviewSourceCache) {
+        captureOptions = CaptureOptions(visibleCount: visibleCount, scale: scale, includeOtherSpaces: includeOtherSpaces,
+                                        sourceCache: sourceCache)
         schedulePreviews()
     }
 
@@ -71,9 +101,14 @@ final class OverlayModel: ObservableObject {
         defer { captureTask = nil }
         guard !Task.isCancelled else { return }
         if sources == nil {
-            let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !options.includeOtherSpaces)
-            guard !Task.isCancelled else { return }
-            sources = Dictionary((content?.windows ?? []).map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+            do {
+                sources = try await options.sourceCache.windows(includeOtherSpaces: options.includeOtherSpaces, selected: selected)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let failure = error as NSError
+                previewLog.info("Capture source list failed: \(failure.domain, privacy: .public) \(failure.code)")
+                sources = [:]
+            }
         }
         guard let sources, !sources.isEmpty else { return }
         while !Task.isCancelled, let center = windows.firstIndex(where: { $0.id == selected }) {
@@ -90,16 +125,28 @@ final class OverlayModel: ObservableObject {
             let window = windows[next], id = window.id
             attempted.insert(id)
             guard let source = sources[id], source.owningApplication?.processID == window.pid,
-                  source.frame.width > 0, source.frame.height > 0 else { continue }
+                  source.frame.width > 0, source.frame.height > 0 else {
+                previewLog.info("No usable capture source for window \(id)")
+                continue
+            }
             let configuration = SCStreamConfiguration()
             let factor: CGFloat = highQuality ? max(1, options.scale) : 1
             let ratio = min((cardWidth - 16) * factor / source.frame.width, cardWidth * 0.62 * factor / source.frame.height)
             configuration.width = max(2, Int(source.frame.width * ratio))
             configuration.height = max(2, Int(source.frame.height * ratio))
             configuration.showsCursor = false
+            configuration.ignoreShadowsSingleWindow = true
             let filter = SCContentFilter(desktopIndependentWindow: source)
-            if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration), !Task.isCancelled {
-                previews[id] = NSImage(cgImage: image, size: .zero)
+            let clock = ContinuousClock(), started = clock.now
+            do {
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                guard !Task.isCancelled else { return }
+                previews[id] = image
+                previewLog.info("Thumbnail published for window \(id): \(image.width)x\(image.height), capture=\(started.duration(to: clock.now), privacy: .public)")
+            } catch {
+                guard !Task.isCancelled else { return }
+                let failure = error as NSError
+                previewLog.info("Thumbnail failed for window \(id): \(failure.domain, privacy: .public) \(failure.code)")
             }
         }
     }
@@ -218,7 +265,8 @@ struct OverlayView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.27))
                 if let preview = model.previews[window.id] {
-                    Image(nsImage: preview).resizable().interpolation(model.highQuality ? .high : .medium).scaledToFit()
+                    Image(decorative: preview, scale: 1).resizable()
+                        .interpolation(model.highQuality ? .high : .medium).scaledToFit()
                 }
                 if model.showIcons || model.previews[window.id] == nil, let icon = window.owner.icon {
                     let size = model.showIcons ? min(68, model.cardWidth * 0.38) : 28
@@ -286,6 +334,7 @@ private final class OverlayBackdrop: NSVisualEffectView {
 final class Overlay {
     private var panel: NSPanel?
     private var reusablePanel: NSPanel?
+    private let previewSources = PreviewSourceCache()
 
     private func makePanel(frame: CGRect) -> NSPanel {
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -313,7 +362,7 @@ final class Overlay {
         self.panel = panel
         if capture {
             model.loadPreviews(visibleCount: Int(ceil(screen.visibleFrame.width / (model.cardWidth + 8))),
-                               scale: screen.backingScaleFactor, includeOtherSpaces: includeOtherSpaces)
+                               scale: screen.backingScaleFactor, includeOtherSpaces: includeOtherSpaces, sourceCache: previewSources)
         }
     }
 
