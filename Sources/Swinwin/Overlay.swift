@@ -23,7 +23,7 @@ private enum BlockLayout {
 
 @MainActor
 final class OverlayModel: ObservableObject {
-    @Published var windows: [WindowInfo]
+    @Published var windows: [WindowInfo] { didSet { schedulePreviews() } }
     @Published var pageTitle: String?
     @Published var displayBlocks: [OverlayDisplayBlock] = []
     @Published var originLabels: [CGWindowID: String] = [:]
@@ -33,8 +33,17 @@ final class OverlayModel: ObservableObject {
     let highQuality: Bool
     var onClick: ((CGWindowID) -> Void)?
     var onPageChange: ((Int) -> Void)?
-    @Published var selected: CGWindowID?
+    @Published var selected: CGWindowID? { didSet { schedulePreviews() } }
     @Published private(set) var previews: [CGWindowID: NSImage] = [:]
+
+    private struct CaptureOptions {
+        let visibleCount: Int
+        let scale: CGFloat
+        let includeOtherSpaces: Bool
+    }
+    private var captureOptions: CaptureOptions?
+    private var sources: [CGWindowID: SCWindow]?
+    private var attempted = Set<CGWindowID>()
     private var captureTask: Task<Void, Never>?
 
     init(windows: [WindowInfo], selected: CGWindowID?, pageTitle: String?, cardWidth: CGFloat, showIcons: Bool, highQuality: Bool) {
@@ -47,49 +56,61 @@ final class OverlayModel: ObservableObject {
     }
 
     func loadPreviews(visibleCount: Int, scale: CGFloat, includeOtherSpaces: Bool) {
-        guard captureTask == nil else { return }
+        captureOptions = CaptureOptions(visibleCount: visibleCount, scale: scale, includeOtherSpaces: includeOtherSpaces)
+        schedulePreviews()
+    }
+
+    private func schedulePreviews() {
+        guard captureTask == nil, selected != nil, let options = captureOptions else { return }
         captureTask = Task { [weak self] in
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !includeOtherSpaces),
-                  !Task.isCancelled else { return }
-            let sources = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
-            var attempted = Set<CGWindowID>()
-            while !Task.isCancelled, let model = self {
-                guard let center = model.windows.firstIndex(where: { $0.id == model.selected }) else {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    continue
-                }
-                let lower = max(0, center - visibleCount), upper = min(model.windows.count - 1, center + visibleCount)
-                let nearby = (lower...upper).sorted { abs($0 - center) < abs($1 - center) }
-                guard let next = nearby.first(where: { !attempted.contains(model.windows[$0].id) }) else {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    continue
-                }
-                let window = model.windows[next]
-                let id = window.id
-                attempted.insert(id)
-                // Keep only the nearby previews so long sessions don't accumulate full-window images.
-                for id in Array(model.previews.keys) where !nearby.contains(where: { model.windows[$0].id == id }) {
-                    model.previews[id] = nil
-                    attempted.remove(id)
-                }
-                guard let source = sources[id], source.owningApplication?.processID == window.pid,
-                      source.frame.width > 0, source.frame.height > 0 else { continue }
-                let configuration = SCStreamConfiguration()
-                let factor: CGFloat = model.highQuality ? max(1, scale) : 1
-                let ratio = min((model.cardWidth - 16) * factor / source.frame.width,
-                                model.cardWidth * 0.62 * factor / source.frame.height)
-                configuration.width = max(2, Int(source.frame.width * ratio))
-                configuration.height = max(2, Int(source.frame.height * ratio))
-                configuration.showsCursor = false
-                let filter = SCContentFilter(desktopIndependentWindow: source)
-                if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration), !Task.isCancelled {
-                    model.previews[id] = NSImage(cgImage: image, size: .zero)
-                }
+            await self?.capturePreviews(options)
+        }
+    }
+
+    private func capturePreviews(_ options: CaptureOptions) async {
+        defer { captureTask = nil }
+        guard !Task.isCancelled else { return }
+        if sources == nil {
+            let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: !options.includeOtherSpaces)
+            guard !Task.isCancelled else { return }
+            sources = Dictionary((content?.windows ?? []).map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        guard let sources, !sources.isEmpty else { return }
+        while !Task.isCancelled, let center = windows.firstIndex(where: { $0.id == selected }) {
+            let lower = max(0, center - options.visibleCount), upper = min(windows.count - 1, center + options.visibleCount)
+            let nearby = (lower...upper).sorted { abs($0 - center) < abs($1 - center) }
+            let nearbyIDs = Set(nearby.map { windows[$0].id })
+            let evicted = previews.keys.filter { !nearbyIDs.contains($0) }
+            if !evicted.isEmpty {
+                previews = previews.filter { nearbyIDs.contains($0.key) }
+                attempted.subtract(evicted)
+            }
+            // Idle until selection or page changes rather than polling on a timer.
+            guard let next = nearby.first(where: { !attempted.contains(windows[$0].id) }) else { return }
+            let window = windows[next], id = window.id
+            attempted.insert(id)
+            guard let source = sources[id], source.owningApplication?.processID == window.pid,
+                  source.frame.width > 0, source.frame.height > 0 else { continue }
+            let configuration = SCStreamConfiguration()
+            let factor: CGFloat = highQuality ? max(1, options.scale) : 1
+            let ratio = min((cardWidth - 16) * factor / source.frame.width, cardWidth * 0.62 * factor / source.frame.height)
+            configuration.width = max(2, Int(source.frame.width * ratio))
+            configuration.height = max(2, Int(source.frame.height * ratio))
+            configuration.showsCursor = false
+            let filter = SCContentFilter(desktopIndependentWindow: source)
+            if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration), !Task.isCancelled {
+                previews[id] = NSImage(cgImage: image, size: .zero)
             }
         }
     }
 
-    func stop() { captureTask?.cancel(); captureTask = nil; onClick = nil; onPageChange = nil }
+    func stop() {
+        captureOptions = nil
+        captureTask?.cancel()
+        captureTask = nil
+        onClick = nil
+        onPageChange = nil
+    }
 }
 
 struct OverlayView: View {
