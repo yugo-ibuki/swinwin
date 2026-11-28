@@ -35,6 +35,20 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(pager.selected, 10)
     }
 
+    func testWindowMovedToAnotherDisplayOnlyAppearsOnItsNewPage() {
+        let before = [(id: 1, app: 10, display: 1), (id: 2, app: 20, display: 1), (id: 3, app: 20, display: 2)]
+        var after = before
+        after[0].display = 2
+        let initial = windowsByScreen(before, application: nil, appOf: { $0.app }, screenOf: { $0.display })
+        let moved = windowsByScreen(after, application: nil, appOf: { $0.app }, screenOf: { $0.display })
+        XCTAssertEqual(initial[1]?.map(\.id), [1, 2])
+        XCTAssertEqual(moved[1]?.map(\.id), [2])
+        XCTAssertEqual(moved[2]?.map(\.id), [1, 3])
+        let scoped = windowsByScreen(after, application: 10, appOf: { $0.app }, screenOf: { $0.display })
+        XCTAssertNil(scoped[1])
+        XCTAssertEqual(scoped[2]?.map(\.id), [1])
+    }
+
     func testOlderPreferencesKeepOtherSpacesOff() throws {
         let name = "swinwin.space-tests.\(UUID().uuidString)"
         let store = try XCTUnwrap(UserDefaults(suiteName: name))

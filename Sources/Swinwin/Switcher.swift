@@ -5,8 +5,14 @@ import SwitcherCore
 
 @MainActor
 final class Switcher {
+    private enum PageID: Hashable {
+        case current
+        case visibleDisplay(CGDirectDisplayID)
+        case offSpace(UInt64, CGDirectDisplayID)
+    }
+
     private struct Page {
-        let id: UInt64? // nil denotes the currently visible desktop group.
+        let id: PageID
         let title: String
         let windows: [WindowInfo]
     }
@@ -15,7 +21,7 @@ final class Switcher {
         let modifier: CGEventFlags
         let display: Display
         let model: OverlayModel
-        var pager: SpacePager<UInt64?, CGWindowID>
+        var pager: SpacePager<PageID, CGWindowID>
         var pages: [Page]
         var loadingSpaces: Bool
         var queuedSpaceSteps = 0
@@ -26,7 +32,7 @@ final class Switcher {
             self.display = display
             self.model = model
             self.pages = [current]
-            self.pager = SpacePager(currentPage: nil, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
+            self.pager = SpacePager(currentPage: current.id, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
             self.loadingSpaces = loadingSpaces
         }
     }
@@ -154,11 +160,14 @@ final class Switcher {
         let base = ScreenPlacement.active.resolve(active: front?.displayID, pointer: pointer, primary: primary)
         guard let destination = preferences.placement.resolve(active: front?.displayID, pointer: pointer, primary: primary),
               let display = displays.first(where: { $0.id == destination }) else { return false }
-        let candidates = eligibleWindows(windows, application: currentAppOnly ? frontPID : nil, baseScreen: base,
-                                         includeOtherScreens: preferences.otherScreens, appOf: { $0.pid }, screenOf: { $0.displayID })
         let includeSpaces = preferences.otherSpaces && SpaceAccess.isAvailable
+        let application = currentAppOnly ? frontPID : nil
+        let candidates = eligibleWindows(windows, application: application, baseScreen: base,
+                                         includeOtherScreens: preferences.otherScreens && !includeSpaces,
+                                         appOf: { $0.pid }, screenOf: { $0.displayID })
         guard includeSpaces || !candidates.isEmpty else { return false }
-        let current = Page(id: nil, title: "現在の Space", windows: candidates)
+        let displayName = preferences.otherScreens && displays.count > 1 ? displays.first { $0.id == base }?.screen.localizedName : nil
+        let current = Page(id: .current, title: displayName.map { "現在の Space · \($0)" } ?? "現在の Space", windows: candidates)
         let cardWidth = min(max(120, preferences.thumbnailWidth), 280, max(72, display.screen.visibleFrame.width - 48))
         let model = OverlayModel(windows: candidates, selected: nil, pageTitle: includeSpaces ? current.title : nil,
                                  cardWidth: cardWidth, showIcons: preferences.largeIcons, highQuality: preferences.highQuality)
@@ -177,15 +186,12 @@ final class Switcher {
         movingBetweenSpaces = false
         session = newSession
         if includeSpaces {
-            let application = currentAppOnly ? frontPID : nil
             Task { [weak self, weak newSession] in
                 let snapshot = await self?.readSpaces()
                 guard let self, let newSession, self.session === newSession else { return }
                 newSession.loadingSpaces = false
-                if let snapshot {
-                    self.installPages(snapshot, into: newSession, displays: displays, base: base,
-                                      application: application, otherScreens: preferences.otherScreens, visible: visibleWindows)
-                }
+                self.installPages(snapshot, into: newSession, displays: displays, base: base,
+                                  application: application, otherScreens: preferences.otherScreens, visible: windows)
             }
         }
         let delay = min(max(preferences.delay, 0), 1000)
@@ -204,40 +210,44 @@ final class Switcher {
         }
     }
 
-    private func installPages(_ snapshot: SpaceAccess.Snapshot, into session: Session, displays: [Display],
+    private func installPages(_ snapshot: SpaceAccess.Snapshot?, into session: Session, displays: [Display],
                               base: CGDirectDisplayID?, application: pid_t?, otherScreens: Bool, visible: [WindowInfo]) {
-        let baseUUID = base.flatMap(SpaceAccess.displayUUID)
-        let anchor = snapshot.desktops.first { $0.current && ($0.display == baseUUID || $0.display == "Main") }
-            ?? snapshot.desktops.first(where: \.current)
-        let eligibleSpaces = snapshot.desktops.filter { desktop in
-            desktop.current || otherScreens || desktop.display == baseUUID || desktop.display == "Main"
-        }
-        let visibleIDs = Set(visible.map(\.id))
-        let offSpaceIDs = Set(eligibleSpaces.flatMap { snapshot.windows[$0.id] ?? [] }).subtracting(visibleIDs)
-        let offSpaceWindows = offSpaceIDs.isEmpty ? [] : WindowAccess.windows(displays: displays, offSpaceIDs: offSpaceIDs)
-        let candidates = eligibleWindows(offSpaceWindows, application: application, baseScreen: base,
-                                         includeOtherScreens: otherScreens, appOf: { $0.pid }, screenOf: { $0.displayID })
-        let ordered = windowOrder.sort(candidates) { WindowIdentity(pid: $0.pid, id: $0.id) }
-        let displayNames = Dictionary(displays.compactMap { display in
-            SpaceAccess.displayUUID(display.id).map { ($0, display.screen.localizedName) }
-        }, uniquingKeysWith: { first, _ in first })
-        let currentWindows = session.pages[0].windows
-        let currentTitle = anchor?.number.map { "デスクトップ \($0)（現在）" } ?? "現在の Space"
-        let current = Page(id: nil, title: currentTitle, windows: currentWindows)
+        let eligibleDisplays = displays.filter { otherScreens || $0.id == base }
+        let displayOrder = eligibleDisplays.filter { $0.id == base } + eligibleDisplays.filter { $0.id != base }
+        let desktops = snapshot?.desktops ?? []
+        let membership = snapshot?.windows ?? [:]
+        let offSpaceIDs = Set(membership.values.flatMap { $0 }).subtracting(visible.map(\.id))
+        let offSpace = offSpaceIDs.isEmpty ? [] : WindowAccess.windows(displays: displays, offSpaceIDs: offSpaceIDs)
+        let ordered = windowOrder.sort(offSpace) { WindowIdentity(pid: $0.pid, id: $0.id) }
+        let liveGroups = windowsByScreen(visible, application: application, appOf: { $0.pid }, screenOf: { $0.displayID })
+        let offGroups = windowsByScreen(ordered, application: application, appOf: { $0.pid }, screenOf: { $0.displayID })
+        let sharedDesktops = desktops.filter { $0.display == "Main" }
+        guard let initialPage = session.pages.first else { return }
         var assigned = Set<CGWindowID>()
         var pages: [Page] = []
-        for desktop in eligibleSpaces {
-            if desktop.id == anchor?.id { pages.append(current); continue }
-            guard !desktop.current, let number = desktop.number, let ids = snapshot.windows[desktop.id] else { continue }
-            let windows = ordered.filter { ids.contains($0.id) && assigned.insert($0.id).inserted }
-            guard !windows.isEmpty else { continue }
-            var title = "デスクトップ \(number)"
-            if otherScreens && desktop.display != baseUUID && desktop.display != "Main", let name = displayNames[desktop.display] {
-                title += " · \(name)"
+        for display in displayOrder {
+            let isBase = display.id == base
+            let uuid = SpaceAccess.displayUUID(display.id)
+            let matching = desktops.filter { $0.display == uuid }
+            let spaces = matching.isEmpty ? sharedDesktops : matching
+            let suffix = eligibleDisplays.count > 1 ? " · \(display.screen.localizedName)" : ""
+            let liveWindows = isBase ? initialPage.windows : liveGroups[display.id] ?? []
+            let liveTitle = spaces.first(where: \.current)?.number.map { "デスクトップ \($0)" } ?? "表示中の Space"
+            let live = Page(id: isBase ? .current : .visibleDisplay(display.id),
+                            title: liveTitle + (isBase ? "（現在）" : "（表示中）") + suffix, windows: liveWindows)
+            if !spaces.contains(where: \.current), isBase || !liveWindows.isEmpty { pages.append(live) }
+            for space in spaces {
+                if space.current {
+                    if isBase || !liveWindows.isEmpty { pages.append(live) }
+                } else if let number = space.number, let ids = membership[space.id] {
+                    let windows = (offGroups[display.id] ?? []).filter { ids.contains($0.id) && assigned.insert($0.id).inserted }
+                    if !windows.isEmpty {
+                        pages.append(Page(id: .offSpace(space.id, display.id), title: "デスクトップ \(number)" + suffix, windows: windows))
+                    }
+                }
             }
-            pages.append(Page(id: desktop.id, title: title, windows: windows))
         }
-        if !pages.contains(where: { $0.id == nil }) { pages.insert(current, at: 0) }
+        if !pages.contains(where: { $0.id == .current }) { pages.insert(initialPage, at: 0) }
         session.pages = pages
         session.pager.setPages(pages.map { ($0.id, $0.windows.map(\.id)) })
         let steps = session.queuedSpaceSteps % pages.count
@@ -279,7 +289,7 @@ final class Switcher {
               let window = session.model.windows.first(where: { $0.id == id }) else { return }
         let ticket = UUID()
         pendingFocus = ticket
-        if let space = session.pager.page {
+        if case let .offSpace(space, _) = session.pager.page {
             focusAcrossSpaces(window, space: space, ticket: ticket)
         } else {
             resolveAndFocus(window, ticket: ticket)

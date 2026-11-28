@@ -1,3 +1,10 @@
+/// Assign each window from the latest snapshot to exactly one physical display, preserving order.
+public func windowsByScreen<Window, App: Equatable, Screen: Hashable>(
+    _ windows: [Window], application: App?, appOf: (Window) -> App, screenOf: (Window) -> Screen
+) -> [Screen: [Window]] {
+    Dictionary(grouping: windows.filter { window in application.map { appOf(window) == $0 } ?? true }, by: screenOf)
+}
+
 /// Navigation among Space pages and within a page are separate operations.
 public struct SpacePager<Page: Hashable, Window: Equatable> {
     public private(set) var page: Page
