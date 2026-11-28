@@ -113,9 +113,22 @@ final class OverlayModel: ObservableObject {
     }
 }
 
+private struct DesktopBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active // The switcher panel deliberately does not become key.
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
 struct OverlayView: View {
     @ObservedObject var model: OverlayModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let width: CGFloat
     let height: CGFloat
 
@@ -138,7 +151,16 @@ struct OverlayView: View {
             }
         }
         .frame(width: width, height: height)
-        .background((colorScheme == .dark ? Color(white: 0.13) : Color(white: 0.25)).opacity(0.96))
+        .background {
+            if reduceTransparency {
+                colorScheme == .dark ? Color(white: 0.13) : Color(white: 0.25)
+            } else {
+                DesktopBlur()
+                    .overlay { Color.black.opacity(colorScheme == .dark ? 0.28 : 0.48) }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 15))
         .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.18)) }
         .foregroundStyle(.white)
