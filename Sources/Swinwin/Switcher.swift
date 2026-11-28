@@ -21,6 +21,7 @@ final class Switcher {
         let id: PageID
         let title: String
         let windows: [WindowInfo]
+        var spaceLabel: String? = nil
     }
 
     private enum Navigation {
@@ -33,17 +34,19 @@ final class Switcher {
         let modifier: CGEventFlags
         let display: Display
         let baseDisplay: CGDirectDisplayID?
+        let displayNames: [CGDirectDisplayID: String]
         let model: OverlayModel
         var pager: SpacePager<PageID, CGWindowID>
         var pages: [Page]
         var loadingSpaces: Bool
         var queuedNavigation: [Navigation] = []
 
-        init(modifier: CGEventFlags, display: Display, baseDisplay: CGDirectDisplayID?, model: OverlayModel, current: Page,
-             front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
+        init(modifier: CGEventFlags, display: Display, baseDisplay: CGDirectDisplayID?, displayNames: [CGDirectDisplayID: String],
+             model: OverlayModel, current: Page, front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
             self.modifier = modifier
             self.display = display
             self.baseDisplay = baseDisplay
+            self.displayNames = displayNames
             self.model = model
             self.pages = [current]
             self.pager = SpacePager(currentPage: current.id, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
@@ -208,8 +211,9 @@ final class Switcher {
         let cardWidth = min(max(120, preferences.thumbnailWidth), 280, max(72, display.screen.visibleFrame.width - 48))
         let model = OverlayModel(windows: candidates, selected: nil, pageTitle: usePages ? current.title : nil,
                                  cardWidth: cardWidth, showIcons: preferences.largeIcons, highQuality: preferences.highQuality)
-        let newSession = Session(modifier: modifier, display: display, baseDisplay: base, model: model, current: current,
-                                 front: front?.id, direction: direction, loadingSpaces: usePages)
+        let displayNames = Dictionary(displays.map { ($0.id, $0.screen.localizedName) }, uniquingKeysWith: { first, _ in first })
+        let newSession = Session(modifier: modifier, display: display, baseDisplay: base, displayNames: displayNames,
+                                 model: model, current: current, front: front?.id, direction: direction, loadingSpaces: usePages)
         model.selected = newSession.pager.selected
         model.onPageChange = { [weak self, weak newSession] direction in
             guard let self, let newSession, self.session === newSession else { return }
@@ -276,7 +280,8 @@ final class Switcher {
             let liveTitle = spaces.first(where: \.current)?.number.map { "デスクトップ \($0)" } ?? "表示中の Space"
             let title = otherSpaces ? liveTitle + (isBase ? "（現在）" : "（表示中）") + suffix
                 : display.screen.localizedName + (isBase ? "（現在）" : "")
-            let live = Page(id: isBase ? .current : .visibleDisplay(display.id), title: title, windows: liveWindows)
+            let live = Page(id: isBase ? .current : .visibleDisplay(display.id), title: title, windows: liveWindows,
+                            spaceLabel: otherSpaces ? liveTitle : nil)
             if !spaces.contains(where: \.current), isBase || !liveWindows.isEmpty { pages.append(live) }
             for space in spaces {
                 if space.current {
@@ -284,7 +289,8 @@ final class Switcher {
                 } else if let number = space.number, let ids = membership[space.id] {
                     let windows = (offGroups[display.id] ?? []).filter { ids.contains($0.id) && assigned.insert($0.id).inserted }
                     if !windows.isEmpty {
-                        pages.append(Page(id: .offSpace(space.id, display.id), title: "デスクトップ \(number)" + suffix, windows: windows))
+                        let label = "デスクトップ \(number)"
+                        pages.append(Page(id: .offSpace(space.id, display.id), title: label + suffix, windows: windows, spaceLabel: label))
                     }
                 }
             }
@@ -300,7 +306,7 @@ final class Switcher {
             switch action {
             case let .window(direction): session.pager.advanceWindow(direction)
             case let .page(direction): session.pager.changePage(direction)
-            case .overview: session.pager.toggleOverview()
+            case .overview: toggleOverviewSelection(session)
             }
         }
         session.queuedNavigation.removeAll()
@@ -317,20 +323,31 @@ final class Switcher {
     private func toggleOverview(_ session: Session) {
         if session.loadingSpaces { session.queuedNavigation.append(.overview); return }
         guard session.pager.canChangePage else { return }
-        session.pager.toggleOverview()
+        toggleOverviewSelection(session)
         showPage(session)
+    }
+
+    private func toggleOverviewSelection(_ session: Session) {
+        let displays = Dictionary(session.pages.flatMap { $0.windows.map { ($0.id, $0.displayID) } },
+                                  uniquingKeysWith: { first, _ in first })
+        session.pager.toggleOverview(groupedBy: { displays[$0] })
     }
 
     private func showPage(_ session: Session) {
         if let overview = session.pager.overviewCandidates {
-            let entries = session.pages.flatMap { page in page.windows.map { ($0.id, ($0, page.title)) } }
+            let entries = session.pages.flatMap { page in page.windows.map { ($0.id, (window: $0, spaceLabel: page.spaceLabel)) } }
             let byID = Dictionary(entries, uniquingKeysWith: { first, _ in first })
-            session.model.windows = overview.compactMap { byID[$0]?.0 }
-            session.model.originLabels = byID.mapValues { $0.1 }
+            let windows = overview.compactMap { byID[$0]?.window }
+            session.model.windows = windows
+            session.model.displayBlocks = blocksInFirstSeenOrder(windows, by: \.displayID).map { block in
+                OverlayDisplayBlock(id: block.key, title: session.displayNames[block.key] ?? "ディスプレイ", windows: block.items)
+            }
+            session.model.originLabels = byID.compactMapValues(\.spaceLabel)
             session.model.pageTitle = "すべての候補（W で戻る）"
         } else {
             guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }
             session.model.windows = page.windows
+            session.model.displayBlocks = []
             session.model.originLabels = [:]
             session.model.pageTitle = page.title
         }

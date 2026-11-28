@@ -2,10 +2,30 @@ import AppKit
 import ScreenCaptureKit
 import SwiftUI
 
+struct OverlayDisplayBlock: Identifiable {
+    let id: CGDirectDisplayID
+    let title: String
+    let windows: [WindowInfo]
+}
+
+private enum BlockLayout {
+    static let gap: CGFloat = 12
+    static let padding: CGFloat = 8
+    static let titleGap: CGFloat = 5
+    static let titleHeight: CGFloat = 15
+    static let cardGap: CGFloat = 8
+    static var extraHeight: CGFloat { padding * 2 + titleGap + titleHeight }
+
+    static func width(cards: Int, cardWidth: CGFloat) -> CGFloat {
+        CGFloat(cards) * cardWidth + CGFloat(max(cards - 1, 0)) * cardGap + padding * 2
+    }
+}
+
 @MainActor
 final class OverlayModel: ObservableObject {
     @Published var windows: [WindowInfo]
     @Published var pageTitle: String?
+    @Published var displayBlocks: [OverlayDisplayBlock] = []
     @Published var originLabels: [CGWindowID: String] = [:]
     @Published var canChangePage = false
     let cardWidth: CGFloat
@@ -117,18 +137,50 @@ struct OverlayView: View {
     private var cards: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 8) {
-                    ForEach(model.windows) { window in
-                        Button { model.onClick?(window.id) } label: { card(window) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(window.label)
-                            .id(window.id)
+                Group {
+                    if model.displayBlocks.isEmpty {
+                        LazyHStack(spacing: BlockLayout.cardGap) {
+                            ForEach(model.windows, content: cardButton)
+                        }
+                    } else {
+                        HStack(spacing: BlockLayout.gap) {
+                            ForEach(model.displayBlocks, content: displayBlock)
+                        }
                     }
                 }.padding(10)
             }
             .onAppear { if let id = model.selected { proxy.scrollTo(id, anchor: .center) } }
             .onChange(of: model.selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
+            .onChange(of: model.displayBlocks.map(\.id)) { _, _ in
+                if let id = model.selected { proxy.scrollTo(id, anchor: .center) }
+            }
         }
+    }
+
+    private func displayBlock(_ block: OverlayDisplayBlock) -> some View {
+        VStack(alignment: .leading, spacing: BlockLayout.titleGap) {
+            Label(block.title, systemImage: "display")
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .frame(maxWidth: BlockLayout.width(cards: block.windows.count, cardWidth: model.cardWidth) - 2 * BlockLayout.padding,
+                       alignment: .leading)
+                .frame(height: BlockLayout.titleHeight)
+            HStack(spacing: BlockLayout.cardGap) {
+                ForEach(block.windows, content: cardButton)
+            }
+        }
+        .padding(BlockLayout.padding)
+        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.18)) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(block.title)
+    }
+
+    private func cardButton(_ window: WindowInfo) -> some View {
+        Button { model.onClick?(window.id) } label: { card(window) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(window.label)
+            .id(window.id)
     }
 
     private func card(_ window: WindowInfo) -> some View {
@@ -202,10 +254,13 @@ final class Overlay {
 
     private func frame(for model: OverlayModel, on screen: NSScreen) -> CGRect {
         let available = screen.visibleFrame
-        let desired = CGFloat(model.windows.count) * (model.cardWidth + 8) + 12
+        let grouped = !model.displayBlocks.isEmpty
+        let desired = grouped ? model.displayBlocks.reduce(20 + CGFloat(model.displayBlocks.count - 1) * BlockLayout.gap) {
+            $0 + BlockLayout.width(cards: $1.windows.count, cardWidth: model.cardWidth)
+        } : CGFloat(model.windows.count) * (model.cardWidth + BlockLayout.cardGap) + 12
         let hasHeader = model.pageTitle != nil
         let width = min(max(72, available.width - 28), max(hasHeader ? 300 : 0, desired))
-        let height = ceil(model.cardWidth * 0.62 + 60 + (hasHeader ? 36 : 0))
+        let height = ceil(model.cardWidth * 0.62 + 60 + (hasHeader ? 36 : 0) + (grouped ? BlockLayout.extraHeight : 0))
         return CGRect(x: available.midX - width / 2, y: available.midY - height / 2, width: width, height: height).integral
     }
 

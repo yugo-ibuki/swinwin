@@ -40,6 +40,20 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(pager.selected, 31)
     }
 
+    func testOverviewKeepsEachDisplaysWindowsInOneBlock() {
+        let displays = [11: "内蔵", 12: "内蔵", 13: "内蔵", 21: "外部", 22: "外部"]
+        var pager = SpacePager(currentPage: 0, windows: [11, 12], currentWindow: 11, direction: 1)
+        pager.setPages([(0, [11, 12]), (1, [21]), (2, [13]), (3, [22])])
+        pager.toggleOverview(groupedBy: { displays[$0] })
+        XCTAssertEqual(pager.overviewCandidates, [11, 12, 13, 21, 22])
+        XCTAssertEqual(pager.selected, 12)
+        pager.advanceWindow(1)
+        XCTAssertEqual(pager.selected, 13)
+        pager.advanceWindow(1)
+        XCTAssertEqual(pager.selected, 21)
+        XCTAssertEqual(pager.pageContaining(21), 1)
+    }
+
     func testOverviewCanStartOnAnEmptyPageAndPageKeysLeaveIt() {
         var pager = SpacePager(currentPage: 0, windows: [], currentWindow: Optional<Int>.none, direction: 1)
         pager.toggleOverview()

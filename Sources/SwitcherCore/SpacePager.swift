@@ -5,6 +5,22 @@ public func windowsByScreen<Window, App: Equatable, Screen: Hashable>(
     Dictionary(grouping: windows.filter { window in application.map { appOf(window) == $0 } ?? true }, by: screenOf)
 }
 
+/// Group adjacent or interleaved items into blocks, in order of first appearance.
+public func blocksInFirstSeenOrder<Item, Key: Hashable>(_ items: [Item], by keyOf: (Item) -> Key) -> [(key: Key, items: [Item])] {
+    var positions: [Key: Int] = [:]
+    var blocks: [(key: Key, items: [Item])] = []
+    for item in items {
+        let key = keyOf(item)
+        if let index = positions[key] {
+            blocks[index].items.append(item)
+        } else {
+            positions[key] = blocks.count
+            blocks.append((key, [item]))
+        }
+    }
+    return blocks
+}
+
 /// When switching displays, show the destination first and keep the source one step away.
 public func displayPageOrder<ID: Equatable>(_ displays: [ID], current: ID?, previous: ID?) -> [ID] {
     let preferred = [current, previous].compactMap { $0 }
@@ -51,22 +67,27 @@ public struct SpacePager<Page: Hashable, Window: Hashable> {
         return order.first { selections[$0]?.candidates.contains(window) == true }
     }
 
-    public mutating func toggleOverview() {
-        if let overview {
-            self.overview = nil
-            if let origin = pageContaining(overview.selected) {
-                page = origin
-                selections[origin]?.select(overview.selected)
-            }
-            return
-        }
+    public mutating func toggleOverview() { toggleOverview(groupedBy: { $0 }) }
+
+    public mutating func toggleOverview<Group: Hashable>(groupedBy group: (Window) -> Group) {
+        if overview != nil { leaveOverview(); return }
         guard canChangePage, let index = order.firstIndex(of: page) else { return }
         let pages = order[index...] + order[..<index]
         var seen = Set<Window>()
         let windows = pages.flatMap { selections[$0]?.candidates ?? [] }.filter { seen.insert($0).inserted }
-        var selection = Selection(candidates: windows)
+        let ordered = blocksInFirstSeenOrder(windows, by: group).flatMap(\.items)
+        var selection = Selection(candidates: ordered)
         if let selected { selection?.select(selected) }
         overview = selection
+    }
+
+    private mutating func leaveOverview() {
+        guard let selected = overview?.selected else { return }
+        overview = nil
+        if let origin = pageContaining(selected) {
+            page = origin
+            selections[origin]?.select(selected)
+        }
     }
 
     public mutating func setPages(_ pages: [(Page, [Window])]) {
@@ -78,7 +99,7 @@ public struct SpacePager<Page: Hashable, Window: Hashable> {
     }
 
     public mutating func changePage(_ direction: Int) {
-        if overview != nil { toggleOverview() }
+        leaveOverview()
         guard let index = order.firstIndex(of: page) else { return }
         page = order[(index + (direction < 0 ? -1 : 1) + order.count) % order.count]
     }
