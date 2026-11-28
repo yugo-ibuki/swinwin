@@ -31,14 +31,3 @@
 **ディスプレイごとの表示例**
 
 ![内蔵ディスプレイと外部ディスプレイの候補が分かれ、それぞれの中がデスクトップごとのブロックになった全体表示](docs/images/swinwin-displays.png)
-
-## 更新後に「未許可」と表示されたら
-
-インストール時に、再許可が必要な項目のオプションだけを付けます。両方のオプションは併用できます。
-
-| 項目 | コマンド |
-| --- | --- |
-| アクセシビリティ | `bash scripts/build-app.sh --install --repair-accessibility` |
-| 画面収録 | `bash scripts/build-app.sh --install --repair-screen-recording` |
-
-起動後に **設定… → 権限** から許可し直します。
