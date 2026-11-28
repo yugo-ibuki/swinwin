@@ -1,6 +1,14 @@
 # swinwin
 
+## DMG でインストールする
+
+1. [Releases](https://github.com/yugo-ibuki/swinwin/releases) に **DMG** が添付されていれば、ダウンロードして開きます。`macos-arm64.dmg` は Apple Silicon 搭載の Mac 用です。
+2. `swinwin.app` を **Applications** にドラッグします。
+3. 「アプリケーション」フォルダから swinwin を開きます。開発元を確認できないという警告で開けない場合は、公式 Release からダウンロードしたことを確認し、**システム設定 → プライバシーとセキュリティ → このまま開く**を選びます。[Apple の案内](https://support.apple.com/ja-jp/102445)
+
 ## ビルドと起動
+
+DMG がない場合は、ソースからビルドできます。
 
 1. macOS 14 以降で、Xcode または Command Line Tools を用意します。まだ入っていなければ、ターミナルで `xcode-select --install` を実行します。
 2. [Releases](https://github.com/yugo-ibuki/swinwin/releases) の **Source code (zip)** をダウンロードして展開します。
