@@ -29,6 +29,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var permissionTimer: Timer?
+    private var requestsAccessibility: Bool { CommandLine.arguments.contains("--request-accessibility") }
+    private var requestsScreenRecording: Bool { CommandLine.arguments.contains("--request-screen-recording") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings.applyDockPreference()
@@ -41,9 +43,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.refreshLoginStatus()
         createMenu()
         switcher.refresh()
-        if CommandLine.arguments.contains("--request-accessibility"), !settings.accessibility {
+        let needsAccessibility = requestsAccessibility && !settings.accessibility
+        let needsScreenRecording = requestsScreenRecording && !settings.screenRecording
+        if needsAccessibility || needsScreenRecording {
             openSettings()
-            settings.requestAccessibility()
+            // If both were reset, leave the second request to the buttons in the Permissions tab.
+            if needsAccessibility { settings.requestAccessibility() }
+            else if needsScreenRecording { settings.requestScreenRecording() }
         }
         permissionTimer = Timer(timeInterval: 1, target: self, selector: #selector(refreshPermissions), userInfo: nil, repeats: true)
         if let permissionTimer { RunLoop.main.add(permissionTimer, forMode: .common) }
@@ -85,7 +91,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = "swinwin の設定"
             window.isReleasedWhenClosed = false
-            window.contentViewController = NSHostingController(rootView: SettingsView(settings: settings))
+            window.contentViewController = NSHostingController(rootView: SettingsView(settings: settings,
+                                                                                       showPermissions: requestsAccessibility || requestsScreenRecording))
             window.center()
             settingsWindow = window
         }

@@ -90,8 +90,13 @@ struct SettingsView: View {
     }
 
     @ObservedObject var settings: Settings
-    @State private var tab: Tab = .general
+    @State private var tab: Tab
     @State private var confirmReset = false
+
+    init(settings: Settings, showPermissions: Bool = false) {
+        self.settings = settings
+        _tab = State(initialValue: showPermissions ? .permissions : .general)
+    }
 
     var body: some View {
         VStack(spacing: 0) {

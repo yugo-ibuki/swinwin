@@ -3,15 +3,17 @@ set -euo pipefail
 
 install_app=false
 repair_accessibility=false
-usage() { printf 'Usage: %s [--install [--repair-accessibility]]\n' "$0" >&2; }
+repair_screen_recording=false
+usage() { printf 'Usage: %s [--install [--repair-accessibility] [--repair-screen-recording]]\n' "$0" >&2; }
 for arg in "$@"; do
   case "$arg" in
     --install) install_app=true ;;
     --repair-accessibility) repair_accessibility=true ;;
+    --repair-screen-recording) repair_screen_recording=true ;;
     *) usage; exit 2 ;;
   esac
 done
-if $repair_accessibility && ! $install_app; then usage; exit 2; fi
+if ! $install_app && { $repair_accessibility || $repair_screen_recording; }; then usage; exit 2; fi
 
 cd "$(dirname "$0")/.."
 config="${CONFIGURATION:-release}"
@@ -61,15 +63,31 @@ done
 
 if [[ -e "$installed" ]]; then mv "$installed" "$staging/previous.app"; fi
 mv "$staging/swinwin.app" "$installed"
-if $repair_accessibility; then
+set --
+reset_failed=false
+if $repair_accessibility || $repair_screen_recording; then
   bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$installed/Contents/Info.plist")
-  if ! /usr/bin/tccutil reset Accessibility "$bundle_id"; then
-    /usr/bin/open "$installed"
-    printf 'Installed and opened %s, but could not reset Accessibility.\n' "$installed" >&2
-    exit 1
+  if $repair_accessibility; then
+    if /usr/bin/tccutil reset Accessibility "$bundle_id"; then
+      set -- "$@" --request-accessibility
+    else
+      printf 'Could not reset Accessibility for %s.\n' "$bundle_id" >&2
+      reset_failed=true
+    fi
   fi
-  /usr/bin/open "$installed" --args --request-accessibility
+  if $repair_screen_recording; then
+    if /usr/bin/tccutil reset ScreenCapture "$bundle_id"; then
+      set -- "$@" --request-screen-recording
+    else
+      printf 'Could not reset ScreenCapture for %s.\n' "$bundle_id" >&2
+      reset_failed=true
+    fi
+  fi
+fi
+if (( $# )); then
+  /usr/bin/open "$installed" --args "$@"
 else
   /usr/bin/open "$installed"
 fi
 printf 'Installed and opened %s\n' "$installed"
+if $reset_failed; then exit 1; fi

@@ -19,7 +19,16 @@ open dist/swinwin.app
 
 `--install` を付けると、ビルド・署名の検証後に起動中の `/Applications` と `dist/` の swinwin を終了し、`/Applications/swinwin.app` に上書きして起動します。引数なしなら従来どおり `dist/` を更新するだけです。
 
-「アクセシビリティがオンなのにショートカットが効かない」場合は、`./scripts/build-app.sh --install --repair-accessibility` を使えます。swinwin のアクセシビリティ許可だけをリセットし、起動時に再許可をリクエストします。macOS の許可操作自体は手動です。
+アドホック署名で更新したあと、macOS の設定がオンでも swinwin 側で未許可と出ることがあります。対応するオプションを指定すると、swinwin のその権限だけをリセットします。
+
+```sh
+./scripts/build-app.sh --install --repair-accessibility
+./scripts/build-app.sh --install --repair-screen-recording
+# 両方が必要な場合
+./scripts/build-app.sh --install --repair-accessibility --repair-screen-recording
+```
+
+macOS での許可は手動です。両方を指定した場合はアクセシビリティを先にリクエストします。続けて swinwin の「権限」タブの「画面収録」から許可をリクエストしてください。「終了して再度開く」が出た場合は再起動します。
 
 ログイン時起動は初回に登録を試みます。macOS が承認を求めたら「ログイン項目と機能拡張」で許可してください。登録できなかった場合は、インストール先で swinwin のログイン時起動設定を入れ直せます。再ビルド・署名変更後は権限の再付与が必要になることがあります。
 
