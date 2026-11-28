@@ -1,29 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <title>swinwin app icon</title>
+  <title>swinwin app icon — window switch monogram</title>
   <defs>
-    <linearGradient id="base" x2="0.85" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#164678"/>
-      <stop offset=".52" stop-color="#102a51"/>
-      <stop offset="1" stop-color="#0d162f"/>
+    <linearGradient id="shell" x1="150" y1="90" x2="870" y2="935" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4c3158"/>
+      <stop offset=".52" stop-color="#2a1e3c"/>
+      <stop offset="1" stop-color="#1b142b"/>
     </linearGradient>
-    <linearGradient id="back" x2="0.45" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#5685d0"/>
-      <stop offset="1" stop-color="#2e4d91"/>
-    </linearGradient>
-    <linearGradient id="front" x2="0.4" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#dcfcff"/>
-      <stop offset="1" stop-color="#53dace"/>
+    <linearGradient id="ribbon" x1="390" y1="285" x2="675" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff2ca"/>
+      <stop offset=".45" stop-color="#ffb987"/>
+      <stop offset="1" stop-color="#f07c90"/>
     </linearGradient>
   </defs>
-  <rect x="78" y="90" width="868" height="868" rx="193" fill="#040a17" opacity=".38"/>
-  <rect x="78" y="74" width="868" height="868" rx="193" fill="url(#base)" stroke="#4a74a4" stroke-width="10"/>
-  <rect x="211" y="226" width="495" height="389" rx="65" fill="#09182e" opacity=".42"/>
-  <rect x="211" y="210" width="495" height="389" rx="65" fill="url(#back)" stroke="#9ac0ff" stroke-width="16"/>
-  <path d="M218 313h482" fill="none" stroke="#10294f" stroke-width="13" opacity=".58"/>
-  <path d="M268 264h38" fill="none" stroke="#deebff" stroke-width="18" stroke-linecap="round"/>
-  <rect x="327" y="377" width="495" height="389" rx="65" fill="#071428" opacity=".60"/>
-  <rect x="327" y="358" width="495" height="389" rx="65" fill="url(#front)" stroke="#d8fffa" stroke-width="16"/>
-  <path d="M334 465h482" fill="none" stroke="#144f6a" stroke-width="13" opacity=".54"/>
-  <path d="M385 411h38" fill="none" stroke="#245d79" stroke-width="18" stroke-linecap="round"/>
-  <path d="M496 598h148m-54-54 54 54-54 54" fill="none" stroke="#123b58" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="80" y="94" width="864" height="862" rx="196" fill="#100a19" opacity=".5"/>
+  <rect x="80" y="74" width="864" height="862" rx="196" fill="url(#shell)" stroke="#64466d" stroke-width="8"/>
+  <rect x="103" y="97" width="818" height="816" rx="174" fill="none" stroke="#f2ceef" stroke-opacity=".13" stroke-width="4"/>
+  <g fill="none" stroke="#c89ccb" stroke-width="12" stroke-linecap="round">
+    <path d="M225 522V298a73 73 0 0 1 73-73h291" opacity=".32"/>
+    <path d="M799 502v224a73 73 0 0 1-73 73H435" opacity=".36"/>
+  </g>
+  <path d="M708 313H420c-76 0-124 43-124 101s50 100 119 100h193c71 0 121 40 121 99s-52 103-125 103H316"
+        fill="none" stroke="#160f23" stroke-width="114" stroke-linecap="round" transform="translate(0 15)" opacity=".68"/>
+  <path d="M708 313H420c-76 0-124 43-124 101s50 100 119 100h193c71 0 121 40 121 99s-52 103-125 103H316"
+        fill="none" stroke="url(#ribbon)" stroke-width="106" stroke-linecap="round"/>
+  <path d="M705 313h-45m-341 403h45" fill="none" stroke="#412748" stroke-width="16" stroke-linecap="round"/>
 </svg>
