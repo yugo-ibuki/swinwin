@@ -31,3 +31,16 @@
 **ディスプレイごとの表示例**
 
 ![内蔵ディスプレイと外部ディスプレイの候補が分かれ、それぞれの中がデスクトップごとのブロックになった全体表示](docs/images/swinwin-displays.png)
+
+<details>
+<summary>ソースからビルドする（任意）</summary>
+
+1. macOS 14 以降で、Xcode または Command Line Tools を用意します。未インストールなら `xcode-select --install` を実行します。
+2. [Releases](https://github.com/yugo-ibuki/swinwin/releases) の **Source code (zip)** を展開します。
+3. 展開したフォルダで次を実行します。
+
+   ```sh
+   bash scripts/build-app.sh --install
+   ```
+
+</details>
