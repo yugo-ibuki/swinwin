@@ -148,9 +148,10 @@ final class Switcher {
             case kVK_Tab: advance(session, direction: direction)
             case kVK_LeftArrow: advance(session, direction: -1)
             case kVK_RightArrow: advance(session, direction: 1)
-            case kVK_UpArrow, kVK_DownArrow:
+            case kVK_UpArrow, kVK_DownArrow, kVK_ANSI_A, kVK_ANSI_D:
                 guard session.model.pageTitle != nil else { return false }
-                changePage(session, direction: key == Int64(kVK_UpArrow) ? -1 : 1)
+                let previous = key == Int64(kVK_UpArrow) || key == Int64(kVK_ANSI_A)
+                changePage(session, direction: previous ? -1 : 1)
             case kVK_Escape: finish(commit: false)
             default: return false
             }

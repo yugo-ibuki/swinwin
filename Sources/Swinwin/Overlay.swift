@@ -81,9 +81,9 @@ struct OverlayView: View {
         VStack(spacing: 0) {
             if let title = model.pageTitle {
                 HStack(spacing: 12) {
-                    spaceButton(-1, icon: "chevron.up", label: "前の Space")
+                    spaceButton(-1, icon: "chevron.up", label: "前のページ（↑ / A）")
                     Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    spaceButton(1, icon: "chevron.down", label: "次の Space")
+                    spaceButton(1, icon: "chevron.down", label: "次のページ（↓ / D）")
                 }
                 .frame(height: 36)
             }
@@ -108,6 +108,7 @@ struct OverlayView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .help(label)
         .disabled(!model.canChangePage)
         .opacity(model.canChangePage ? 1 : 0.35)
     }
