@@ -3,36 +3,38 @@ import XCTest
 import SwitcherCore
 
 final class SwitcherCoreTests: XCTestCase {
-    func testSelectionStartsAfterCurrentAndWrapsBothWays() throws {
-        var selection = try XCTUnwrap(Selection(candidates: [11, 22, 33], current: 11, direction: 1))
+    func testFirstPressAdvancesFromTheActiveWindowAndWraps() throws {
+        let candidates = [11, 22, 33]
+        var selection = try XCTUnwrap(Selection(candidates: candidates, current: 11))
         XCTAssertEqual(selection.selected, 22)
         selection.advance(1)
         XCTAssertEqual(selection.selected, 33)
         selection.advance(1)
         XCTAssertEqual(selection.selected, 11)
-        selection.advance(-1)
-        XCTAssertEqual(selection.selected, 33)
-        XCTAssertEqual(Selection(candidates: [11, 22, 33], current: 11, direction: -1)?.selected, 33)
+        XCTAssertEqual(Selection(candidates: candidates, current: 11, direction: -1)?.selected, 33)
+        XCTAssertEqual(Selection(candidates: candidates, current: 22)?.selected, 33)
+        XCTAssertEqual(Selection(candidates: candidates, current: 99)?.selected, 11)
     }
 
-    func testSelectionWithoutCurrentAndWithOneOrZeroWindows() throws {
-        XCTAssertEqual(Selection(candidates: [11, 22], current: 99, direction: 1)?.selected, 11)
-        XCTAssertEqual(Selection(candidates: [11, 22], current: nil, direction: -1)?.selected, 22)
-        var selection = try XCTUnwrap(Selection(candidates: [11], current: 11, direction: 1))
+    func testSelectionWithOneOrZeroWindows() throws {
+        var selection = try XCTUnwrap(Selection(candidates: [11], current: 11))
         selection.advance(-1)
         XCTAssertEqual(selection.selected, 11)
-        XCTAssertNil(Selection<Int>(candidates: [], current: nil, direction: 1))
+        XCTAssertNil(Selection<Int>(candidates: []))
     }
 
-    func testWindowOrderDoesNotChangeWhenAnAppRaisesItsWindows() {
+    func testOnlySelectedWindowGoesFirstWhenAnAppRaisesItsWindows() {
         var order = StableWindowOrder<Int>()
         XCTAssertEqual(order.sort([1, 2, 3, 4], id: { $0 }), [1, 2, 3, 4])
-        // Suppose selecting 4 brings both windows 4 and 2 forward (same app).
+        // Choosing 4 makes macOS raise another window (2) from the same app.
+        order.promote(4)
         let next = order.sort([4, 2, 1, 3], id: { $0 })
-        XCTAssertEqual(next, [1, 2, 3, 4])
-        XCTAssertEqual(Selection(candidates: next, current: 4, direction: 1)?.selected, 1)
-        XCTAssertEqual(order.sort([5, 4, 2, 1], id: { $0 }), [1, 2, 4, 5])
-        XCTAssertEqual(order.sort([5, 3, 4, 1], id: { $0 }), [1, 3, 4, 5])
+        XCTAssertEqual(next, [4, 1, 2, 3])
+        // The selected window stays at the head, but one press picks the next window.
+        XCTAssertEqual(Selection(candidates: next, current: 4)?.selected, 1)
+        order.promote(2)
+        XCTAssertEqual(order.sort([5, 4, 2, 1], id: { $0 }), [2, 4, 1, 5])
+        XCTAssertEqual(order.sort([5, 3, 4, 1], id: { $0 }), [4, 1, 3, 5])
     }
 
     func testDisplayScopeAndOverlayDestinationAreIndependent() {

@@ -79,13 +79,13 @@ public struct Selection<ID: Equatable> {
     public private(set) var index: Int
     public var selected: ID { candidates[index] }
 
-    public init?(candidates: [ID], current: ID?, direction: Int) {
+    public init?(candidates: [ID], current: ID? = nil, direction: Int = 1) {
         guard !candidates.isEmpty else { return nil }
         self.candidates = candidates
-        if let current, let start = candidates.firstIndex(of: current) {
-            index = (start + (direction < 0 ? -1 : 1) + candidates.count) % candidates.count
-        } else {
-            index = direction < 0 ? candidates.count - 1 : 0
+        index = 0
+        if let current, let currentIndex = candidates.firstIndex(of: current) {
+            index = currentIndex
+            advance(direction)
         }
     }
 
