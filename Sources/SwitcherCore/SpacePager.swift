@@ -5,6 +5,13 @@ public func windowsByScreen<Window, App: Equatable, Screen: Hashable>(
     Dictionary(grouping: windows.filter { window in application.map { appOf(window) == $0 } ?? true }, by: screenOf)
 }
 
+/// A Dock swipe moves one slot in actual Mission Control order, even past a Space we do not list.
+public func nextSpaceStep<ID: Equatable>(from current: ID, toward target: ID, in order: [ID]) -> (space: ID, direction: Int)? {
+    guard let start = order.firstIndex(of: current), let end = order.firstIndex(of: target), start != end else { return nil }
+    let direction = start < end ? 1 : -1
+    return (order[start + direction], direction)
+}
+
 /// Navigation among Space pages and within a page are separate operations.
 public struct SpacePager<Page: Hashable, Window: Equatable> {
     public private(set) var page: Page

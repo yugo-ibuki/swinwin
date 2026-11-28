@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import OSLog
 import SwitcherCore
 
 @MainActor
@@ -52,6 +53,7 @@ final class Switcher {
     private var swallowedKeys = Set<Int64>()
     private let focusQueue = DispatchQueue(label: "swinwin.resolve-focus", qos: .userInitiated)
     private let spacesQueue = DispatchQueue(label: "swinwin.spaces", qos: .userInitiated)
+    private let spaceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "spaces")
     private var pendingFocus: UUID?
     private var movingBetweenSpaces = false
 
@@ -289,33 +291,50 @@ final class Switcher {
               let window = session.model.windows.first(where: { $0.id == id }) else { return }
         let ticket = UUID()
         pendingFocus = ticket
-        if case let .offSpace(space, _) = session.pager.page {
-            focusAcrossSpaces(window, space: space, ticket: ticket)
+        if case let .offSpace(space, displayID) = session.pager.page {
+            focusAcrossSpaces(window, space: space, displayID: displayID, ticket: ticket)
         } else {
             resolveAndFocus(window, ticket: ticket)
         }
     }
 
-    private func focusAcrossSpaces(_ window: WindowInfo, space: UInt64, ticket: UUID) {
+    private func focusAcrossSpaces(_ window: WindowInfo, space: UInt64, displayID: CGDirectDisplayID, ticket: UUID) {
         Task { [weak self] in
             guard let self, self.pendingFocus == ticket else { return }
-            self.movingBetweenSpaces = true
-            guard AXIsProcessTrusted(), SpaceAccess.requestFocus(window, in: space) else {
-                self.pendingFocus = nil
-                self.movingBetweenSpaces = false
-                return
-            }
-            for _ in 0..<24 {
-                try? await Task.sleep(for: .milliseconds(60))
-                guard self.pendingFocus == ticket else { return }
-                if WindowAccess.isLive(window, onScreenOnly: true) {
-                    self.resolveAndFocus(window, ticket: ticket)
-                    return
+            var delegated = false
+            defer {
+                if !delegated, self.pendingFocus == ticket {
+                    self.pendingFocus = nil
+                    self.movingBetweenSpaces = false
+                    self.spaceLog.info("Could not confirm the selected window on Space \(space)")
                 }
             }
-            self.pendingFocus = nil
-            self.movingBetweenSpaces = false
+            guard AXIsProcessTrusted() else { return }
+            self.movingBetweenSpaces = true
+            if SpaceAccess.requestFocus(window, in: space) {
+                _ = await self.waitForSpace(ticket: ticket, checks: 9) { SpaceAccess.isCurrent(space) }
+            }
+            for _ in 0..<24 {
+                guard self.pendingFocus == ticket else { return }
+                if SpaceAccess.isCurrent(space) { break }
+                guard let next = SpaceAccess.requestStep(window, desktop: space, displayID: displayID),
+                      await self.waitForSpace(ticket: ticket, checks: 20, condition: { SpaceAccess.isCurrent(next) }) else { return }
+            }
+            guard await self.waitForSpace(ticket: ticket, checks: 20, condition: {
+                SpaceAccess.isCurrent(space) && WindowAccess.isLive(window, onScreenOnly: true)
+            }) else { return }
+            delegated = true
+            self.resolveAndFocus(window, ticket: ticket)
         }
+    }
+
+    private func waitForSpace(ticket: UUID, checks: Int, condition: () -> Bool) async -> Bool {
+        for _ in 0..<checks {
+            guard pendingFocus == ticket else { return false }
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        return pendingFocus == ticket && condition()
     }
 
     private func resolveAndFocus(_ window: WindowInfo, ticket: UUID) {

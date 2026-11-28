@@ -49,6 +49,18 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(scoped[2]?.map(\.id), [1])
     }
 
+    func testFallbackSpaceStepsUseMissionControlOrderWithoutWrapping() {
+        let order = [15, 20, 90]
+        let right = nextSpaceStep(from: 15, toward: 90, in: order)
+        XCTAssertEqual(right?.space, 20)
+        XCTAssertEqual(right?.direction, 1)
+        let left = nextSpaceStep(from: 90, toward: 15, in: order)
+        XCTAssertEqual(left?.space, 20)
+        XCTAssertEqual(left?.direction, -1)
+        XCTAssertNil(nextSpaceStep(from: 15, toward: 15, in: order))
+        XCTAssertNil(nextSpaceStep(from: 15, toward: 99, in: order))
+    }
+
     func testOlderPreferencesKeepOtherSpacesOff() throws {
         let name = "swinwin.space-tests.\(UUID().uuidString)"
         let store = try XCTUnwrap(UserDefaults(suiteName: name))

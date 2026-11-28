@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import OSLog
+import SwitcherCore
 
 /// macOS has no public API for enumerating Mission Control desktops or targeting an off-Space window.
 /// Load only the functions needed for the opt-in feature; do not change Space or window membership.
@@ -49,9 +50,9 @@ struct SpaceAccess {
 
     static var isAvailable: Bool { api != nil }
 
-    static func snapshot() -> Snapshot? {
-        guard let api, let displays = api.copyDisplays(api.connection())?.takeRetainedValue() as? [[String: Any]] else { return nil }
-        let desktops: [Desktop] = displays.flatMap { display -> [Desktop] in
+    private static func readDesktops() -> [Desktop] {
+        guard let api, let displays = api.copyDisplays(api.connection())?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        return displays.flatMap { display -> [Desktop] in
             guard let name = display["Display Identifier"] as? String,
                   let active = (display["Current Space"] as? [String: Any])?["id64"] as? NSNumber,
                   let spaces = display["Spaces"] as? [[String: Any]] else { return [] }
@@ -61,11 +62,15 @@ struct SpaceAccess {
                 let isDesktop = (space["type"] as? NSNumber)?.intValue == 0
                 let current = active.uint64Value == id
                 if isDesktop { number += 1 }
-                // Allow the active full-screen Space as the starting page, but don't offer inactive full-screen ones yet.
-                guard isDesktop || current else { return nil }
                 return Desktop(id: id, display: name, number: isDesktop ? number : nil, current: current)
             }
         }
+    }
+
+    static func snapshot() -> Snapshot? {
+        guard let api else { return nil }
+        // Inactive full-screen Spaces are only used for routing through Mission Control's real order.
+        let desktops = readDesktops().filter { $0.number != nil || $0.current }
         guard desktops.contains(where: \.current) else { return nil }
         var windows: [UInt64: Set<CGWindowID>] = [:]
         for desktop in desktops where !desktop.current {
@@ -87,8 +92,54 @@ struct SpaceAccess {
         guard api.processNumber(window.pid, &number) == 0 else { return false }
         // A user-initiated foreground request for a specific window lets macOS switch to its Space.
         let result = api.frontWindow(&number, window.id, 0x200)
-        if result != .success { logger.info("Cross-Space foreground request returned \(result.rawValue)") }
+        logger.info("Cross-Space foreground request returned \(result.rawValue)")
         return result == .success
+    }
+
+    static func isCurrent(_ space: UInt64) -> Bool {
+        readDesktops().contains { $0.id == space && $0.current }
+    }
+
+    /// If merely foregrounding the window did not switch Spaces, ask Dock to advance one Space.
+    /// Do not warp the pointer; on a split setup, confirm it is on the display Dock will navigate.
+    @MainActor
+    static func requestStep(_ window: WindowInfo, desktop: UInt64, displayID: CGDirectDisplayID) -> UInt64? {
+        let desktops = readDesktops()
+        guard let api, !window.owner.isTerminated, WindowAccess.isLive(window, onScreenOnly: false),
+              let target = desktops.first(where: { $0.id == desktop }), !target.current,
+              let current = desktops.first(where: { $0.display == target.display && $0.current }),
+              let step = nextSpaceStep(from: current.id, toward: target.id, in: desktops.filter { $0.display == target.display }.map(\.id)),
+              windowIDs(in: desktop, api: api).contains(window.id) else { return nil }
+        if Set(desktops.map(\.display)).count > 1 {
+            let pointer = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+            guard pointer.map({ Display(screen: $0).id }) == displayID else {
+                logger.info("Dock swipe skipped because the pointer is not on the destination display")
+                return nil
+            }
+        }
+        guard CGPreflightPostEventAccess(), let event = CGEvent(source: nil) else {
+            logger.info("Dock swipe unavailable: no permission to post events")
+            return nil
+        }
+        // Dock's horizontal swipe uses these undocumented CGEvent fields. Send one complete
+        // gesture and wait for Mission Control to report the expected Space before sending another.
+        guard let eventType = CGEventField(rawValue: 55), let hidType = CGEventField(rawValue: 110),
+              let axis = CGEventField(rawValue: 123), let progress = CGEventField(rawValue: 124),
+              let velocity = CGEventField(rawValue: 129), let phase = CGEventField(rawValue: 132) else { return nil }
+        let sign = Double(step.direction)
+        let bounds = CGDisplayBounds(displayID)
+        event.location = CGPoint(x: bounds.midX, y: bounds.midY)
+        event.setIntegerValueField(eventType, value: 30) // Dock gesture
+        event.setIntegerValueField(hidType, value: 23) // Desktop swipe
+        event.setIntegerValueField(axis, value: 1) // Horizontal
+        event.setDoubleValueField(progress, value: sign)
+        event.setDoubleValueField(velocity, value: 9_999 * sign)
+        event.setIntegerValueField(phase, value: 1)
+        event.post(tap: .cgSessionEventTap)
+        event.setIntegerValueField(phase, value: 4)
+        event.post(tap: .cgSessionEventTap)
+        logger.info("Posted Dock swipe from Space \(current.id) toward \(step.space)")
+        return step.space
     }
 
     private static func windowIDs(in desktop: UInt64, api: API) -> Set<CGWindowID> {
