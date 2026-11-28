@@ -76,6 +76,7 @@ final class Switcher {
     private let focusQueue = DispatchQueue(label: "swinwin.resolve-focus", qos: .userInitiated)
     private let spacesQueue = DispatchQueue(label: "swinwin.spaces", qos: .userInitiated)
     private let spaceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "spaces")
+    private var spaceTransitions = SpaceTransitionHistory<UInt64>()
     private var pendingFocus: UUID?
     private var movingBetweenSpaces = false
 
@@ -400,27 +401,48 @@ final class Switcher {
             }
             guard AXIsProcessTrusted() else { return }
             self.movingBetweenSpaces = true
-            if SpaceAccess.requestFocus(window, in: space) {
+            let origin = SpaceAccess.currentSpace(onDisplayOf: space)
+            let skipDirect = origin.map { self.spaceTransitions.prefersAlternate(from: $0, to: space) } ?? false
+            var usedAlternate = false
+            if skipDirect {
+                self.spaceLog.info("Using the previously successful alternate route to Space \(space)")
+            } else if SpaceAccess.requestFocus(window, in: space) {
                 _ = await self.waitForSpace(ticket: ticket, checks: 9) { SpaceAccess.isCurrent(space) }
-            }
-            for _ in 0..<24 {
-                guard self.pendingFocus == ticket else { return }
-                if SpaceAccess.isCurrent(space) { break }
-                guard let next = SpaceAccess.requestStep(window, desktop: space, displayID: displayID),
-                      await self.waitForSpace(ticket: ticket, checks: 20, condition: { SpaceAccess.isCurrent(next) }) else { break }
             }
             guard self.pendingFocus == ticket else { return }
             if !SpaceAccess.isCurrent(space) {
-                guard await MissionControlAccess.select(window, desktop: space, displayID: displayID, stillRequested: {
-                    self.pendingFocus == ticket
-                }) else { return }
+                usedAlternate = await self.navigateToSpace(window, space: space, displayID: displayID, ticket: ticket)
+                guard self.pendingFocus == ticket else { return }
+                if !usedAlternate && !SpaceAccess.isCurrent(space) {
+                    guard skipDirect else { return }
+                    if let origin { self.spaceTransitions.recordAlternate(from: origin, to: space, worked: false) }
+                    guard SpaceAccess.requestFocus(window, in: space) else { return }
+                }
             }
             guard await self.waitForSpace(ticket: ticket, checks: 20, condition: {
                 SpaceAccess.isCurrent(space) && WindowAccess.isLive(window, onScreenOnly: true)
-            }) else { return }
+            }) else {
+                if let origin, self.pendingFocus == ticket { self.spaceTransitions.recordAlternate(from: origin, to: space, worked: false) }
+                return
+            }
+            if usedAlternate, let origin { self.spaceTransitions.recordAlternate(from: origin, to: space, worked: true) }
             delegated = true
             self.resolveAndFocus(window, from: sourceDisplay, ticket: ticket)
         }
+    }
+
+    private func navigateToSpace(_ window: WindowInfo, space: UInt64, displayID: CGDirectDisplayID, ticket: UUID) async -> Bool {
+        for _ in 0..<24 {
+            guard pendingFocus == ticket else { return false }
+            if SpaceAccess.isCurrent(space) { return true }
+            guard let next = SpaceAccess.requestStep(window, desktop: space, displayID: displayID),
+                  await waitForSpace(ticket: ticket, checks: 20, condition: { SpaceAccess.isCurrent(next) }) else { break }
+        }
+        guard pendingFocus == ticket else { return false }
+        if SpaceAccess.isCurrent(space) { return true }
+        return await MissionControlAccess.select(window, desktop: space, displayID: displayID, stillRequested: {
+            self.pendingFocus == ticket
+        })
     }
 
     private func waitForSpace(ticket: UUID, checks: Int, condition: () -> Bool) async -> Bool {

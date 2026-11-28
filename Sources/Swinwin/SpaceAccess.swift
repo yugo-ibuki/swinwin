@@ -110,6 +110,12 @@ struct SpaceAccess {
         readDesktops().contains { $0.id == space && $0.current }
     }
 
+    static func currentSpace(onDisplayOf space: UInt64) -> UInt64? {
+        let desktops = readDesktops()
+        guard let display = desktops.first(where: { $0.id == space })?.display else { return nil }
+        return desktops.first(where: { $0.display == display && $0.current })?.id
+    }
+
     @MainActor
     static func missionControlRoute(_ window: WindowInfo, desktop: UInt64, displayID: CGDirectDisplayID) -> (display: CGDirectDisplayID, spaces: [UInt64])? {
         let desktops = readDesktops()

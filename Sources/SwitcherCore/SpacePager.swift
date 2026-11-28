@@ -45,6 +45,28 @@ public func nextSpaceStep<ID: Equatable>(from current: ID, toward target: ID, in
     return (order[start + direction], direction)
 }
 
+/// Remember routes where the normal foreground request did not switch Spaces, but the alternate did.
+public struct SpaceTransitionHistory<Space: Hashable> {
+    private struct Route: Hashable { let from: Space; let to: Space }
+    private var routes: Set<Route> = []
+
+    public init() {}
+
+    public func prefersAlternate(from: Space, to: Space) -> Bool {
+        routes.contains(Route(from: from, to: to))
+    }
+
+    public mutating func recordAlternate(from: Space, to: Space, worked: Bool) {
+        let route = Route(from: from, to: to)
+        if worked {
+            if routes.count >= 64 { routes.removeAll(keepingCapacity: true) }
+            routes.insert(route)
+        } else {
+            routes.remove(route)
+        }
+    }
+}
+
 /// Navigation among Space pages and within a page are separate operations.
 public struct SpacePager<Page: Hashable, Window: Hashable> {
     public private(set) var page: Page

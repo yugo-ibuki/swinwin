@@ -116,6 +116,17 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertNil(missionControlIndex(for: 11, spaces: spaces, thumbnailCount: 3))
     }
 
+    func testSpaceHistorySkipsTheDelayOnlyForAConfirmedRoute() {
+        var history = SpaceTransitionHistory<Int>()
+        XCTAssertFalse(history.prefersAlternate(from: 3, to: 4))
+        history.recordAlternate(from: 3, to: 4, worked: true)
+        XCTAssertTrue(history.prefersAlternate(from: 3, to: 4))
+        XCTAssertFalse(history.prefersAlternate(from: 4, to: 3))
+        XCTAssertFalse(history.prefersAlternate(from: 7, to: 4))
+        history.recordAlternate(from: 3, to: 4, worked: false)
+        XCTAssertFalse(history.prefersAlternate(from: 3, to: 4))
+    }
+
     func testFallbackSpaceStepsUseMissionControlOrderWithoutWrapping() {
         let order = [15, 20, 90]
         let right = nextSpaceStep(from: 15, toward: 90, in: order)
