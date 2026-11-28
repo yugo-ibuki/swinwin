@@ -244,10 +244,10 @@ private final class OverlayHostingView: NSHostingView<OverlayView> {
 @MainActor
 final class Overlay {
     private var panel: NSPanel?
+    private var reusablePanel: NSPanel?
 
-    func show(_ model: OverlayModel, on screen: NSScreen, appearance: String, capture: Bool, includeOtherSpaces: Bool) {
-        let frame = frame(for: model, on: screen)
-        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private func makePanel(frame: CGRect) -> NSPanel {
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isReleasedWhenClosed = false
         panel.level = .popUpMenu
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
@@ -256,8 +256,18 @@ final class Overlay {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
+        return panel
+    }
+
+    func show(_ model: OverlayModel, on screen: NSScreen, appearance: String, capture: Bool, includeOtherSpaces: Bool) {
+        let frame = frame(for: model, on: screen)
+        let panel = reusablePanel ?? makePanel(frame: frame)
+        reusablePanel = nil
         panel.appearance = appearance == "system" ? nil : NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         panel.contentView = OverlayHostingView(rootView: OverlayView(model: model, width: frame.width, height: frame.height))
+        panel.setFrame(frame, display: false)
+        panel.alphaValue = 1
+        panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
         self.panel = panel
         if capture {
@@ -293,9 +303,19 @@ final class Overlay {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.14
                 panel.animator().alphaValue = 0
-            } completionHandler: { panel.orderOut(nil) }
+            } completionHandler: { [weak self] in
+                Task { @MainActor in
+                    if let self { self.recycle(panel) } else { panel.orderOut(nil) }
+                }
+            }
         } else {
-            panel.orderOut(nil)
+            recycle(panel)
         }
+    }
+
+    private func recycle(_ panel: NSPanel) {
+        panel.orderOut(nil)
+        panel.contentView = nil // Do not retain the previous session or its previews.
+        if reusablePanel == nil { reusablePanel = panel }
     }
 }

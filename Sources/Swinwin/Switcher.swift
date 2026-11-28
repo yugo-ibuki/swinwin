@@ -76,6 +76,7 @@ final class Switcher {
     private let focusQueue = DispatchQueue(label: "swinwin.resolve-focus", qos: .userInitiated)
     private let spacesQueue = DispatchQueue(label: "swinwin.spaces", qos: .userInitiated)
     private let spaceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "spaces")
+    private let performanceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "performance")
     private var spaceTransitions = SpaceTransitionHistory<UInt64>()
     private var pendingFocus: UUID?
     private var movingBetweenSpaces = false
@@ -181,6 +182,8 @@ final class Switcher {
     }
 
     private func begin(modifier: CGEventFlags, currentAppOnly: Bool, direction: Int) -> Bool {
+        let clock = ContinuousClock()
+        let started = clock.now
         let preferences = settings.preferences
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if currentAppOnly && (frontPID == nil || frontPID == ProcessInfo.processInfo.processIdentifier) { return false }
@@ -239,11 +242,17 @@ final class Switcher {
             }
         }
         let delay = min(max(preferences.delay, 0), 1000)
+        let deadline = started + .milliseconds(delay)
+        performanceLog.info("Candidates prepared in \(started.duration(to: clock.now), privacy: .public); windows=\(visibleWindows.count)")
         showTask = Task { [weak self, weak newSession] in
-            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            // Count candidate preparation toward the configured delay, rather than adding them together.
+            if clock.now < deadline { try? await clock.sleep(until: deadline, tolerance: .zero) }
             guard !Task.isCancelled, let self, let newSession, self.session === newSession else { return }
+            let showing = clock.now
             self.overlay.show(newSession.model, on: newSession.display.screen, appearance: preferences.appearance,
                               capture: self.settings.screenRecording, includeOtherSpaces: includeSpaces)
+            let ordered = clock.now
+            self.performanceLog.info("Panel ordered in \(showing.duration(to: ordered), privacy: .public); since Tab=\(started.duration(to: ordered), privacy: .public); configured delay=\(delay) ms")
         }
         return true
     }
@@ -456,14 +465,21 @@ final class Switcher {
 
     private func resolveAndFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
         let pid = window.pid, id = window.id
+        let clock = ContinuousClock()
+        let started = clock.now
         // AX lookups can block on an unresponsive app. Never perform them inside the event tap.
         focusQueue.async { [weak self] in
             let resolved = WindowAccess.resolveFocus(id: id, pid: pid)
+            let resolvedAt = clock.now
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.pendingFocus == ticket else { return }
                 self.pendingFocus = nil
                 self.movingBetweenSpaces = false
-                if WindowAccess.focus(window, resolved: resolved) {
+                let focusing = clock.now
+                let requested = WindowAccess.focus(window, resolved: resolved)
+                let requestedAt = clock.now
+                self.performanceLog.info("Focus: lookup=\(started.duration(to: resolvedAt), privacy: .public); main queue=\(resolvedAt.duration(to: focusing), privacy: .public); request=\(focusing.duration(to: requestedAt), privacy: .public); accepted=\(requested)")
+                if requested {
                     let identity = WindowIdentity(pid: pid, id: id)
                     self.windowOrder.promote(identity)
                     let previous = sourceDisplay == window.displayID ? self.displayAnchor?.previousDisplay : sourceDisplay
