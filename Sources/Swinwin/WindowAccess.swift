@@ -123,16 +123,16 @@ struct WindowAccess {
             (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid
         }) else { return false }
         guard let resolved else {
-            return activateSingleWindow(target, reason: "AX window not found")
+            return focusFallback(target, resolved: nil, reason: "AX window not found")
         }
         if let fingerprint = resolved.fingerprint,
            bounds(of: live) != fingerprint.bounds || (live[kCGWindowName as String] as? String ?? "") != fingerprint.title {
-            return activateSingleWindow(target, reason: "AX window changed")
+            return focusFallback(target, resolved: nil, reason: "AX window changed")
         }
         let window = resolved.window
         let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         guard raise == .success else {
-            return activateSingleWindow(target, reason: "AXRaise returned \(raise.rawValue)")
+            return focusFallback(target, resolved: resolved, reason: "AXRaise returned \(raise.rawValue)")
         }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         if !target.owner.isActive {
@@ -141,6 +141,19 @@ struct WindowAccess {
             }
         }
         AXUIElementSetAttributeValue(resolved.app, kAXFocusedWindowAttribute as CFString, window)
+        return true
+    }
+
+    @MainActor
+    private static func focusFallback(_ target: WindowInfo, resolved: FocusTarget?, reason: String) -> Bool {
+        if activateSingleWindow(target, reason: reason) { return true }
+        // With a genuine second window, never ask macOS to activate the app as a whole.
+        // The on-screen WindowServer ID still lets us target the exact window.
+        guard SpaceAccess.requestVisibleFocus(target) else { return false }
+        if let resolved {
+            AXUIElementSetAttributeValue(resolved.window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(resolved.app, kAXFocusedWindowAttribute as CFString, resolved.window)
+        }
         return true
     }
 
@@ -162,7 +175,7 @@ struct WindowAccess {
         let isUnique = canActivateSingleWindow(target.id, among: windows)
             || canActivateSingleWindow(target.id, among: windows, desktopWindows: SpaceAccess.desktopWindowIDs())
         guard isUnique, !target.owner.isTerminated, isLive(target, onScreenOnly: true) else {
-            logger.info("Focus skipped for \(bundle, privacy: .public): \(reason, privacy: .public); no unique visible window")
+            logger.info("App activation unavailable for \(bundle, privacy: .public): \(reason, privacy: .public); no unique visible window")
             return false
         }
         let activated = target.owner.activate(options: [])

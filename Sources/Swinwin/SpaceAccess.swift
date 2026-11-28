@@ -88,11 +88,21 @@ struct SpaceAccess {
     static func requestFocus(_ window: WindowInfo, in desktop: UInt64) -> Bool {
         guard let api, !window.owner.isTerminated, WindowAccess.isLive(window, onScreenOnly: false),
               windowIDs(in: desktop, api: api).contains(window.id) else { return false }
+        return frontWindow(window, api: api, route: "Cross-Space")
+    }
+
+    @MainActor
+    static func requestVisibleFocus(_ window: WindowInfo) -> Bool {
+        guard let api, !window.owner.isTerminated, WindowAccess.isLive(window, onScreenOnly: true) else { return false }
+        return frontWindow(window, api: api, route: "Visible window")
+    }
+
+    private static func frontWindow(_ window: WindowInfo, api: API, route: String) -> Bool {
         var number = ProcessSerialNumber()
         guard api.processNumber(window.pid, &number) == 0 else { return false }
-        // A user-initiated foreground request for a specific window lets macOS switch to its Space.
+        // Request foregrounding for this window ID, not all of the application's windows.
         let result = api.frontWindow(&number, window.id, 0x200)
-        logger.info("Cross-Space foreground request returned \(result.rawValue)")
+        logger.info("\(route, privacy: .public) foreground request returned \(result.rawValue)")
         return result == .success
     }
 
