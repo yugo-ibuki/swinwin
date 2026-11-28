@@ -142,8 +142,8 @@ struct SettingsView: View {
                 Toggle("他のディスプレイのウィンドウを含める", isOn: $settings.preferences.otherScreens)
                 Toggle("他の Space のウィンドウを含める（試験的）", isOn: $settings.preferences.otherSpaces)
                     .disabled(!SpaceAccess.isAvailable)
-                if settings.preferences.otherSpaces && SpaceAccess.isAvailable {
-                    Text("切り替え中は ↑ / ↓ で Space、Tab でウィンドウを選びます。")
+                if settings.preferences.otherScreens || (settings.preferences.otherSpaces && SpaceAccess.isAvailable) {
+                    Text("切り替え中は ↑ / ↓ でディスプレイや Space、Tab でそのページのウィンドウを選びます。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

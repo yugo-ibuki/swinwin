@@ -35,6 +35,21 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(pager.selected, 10)
     }
 
+    func testNextSessionStartsOnDestinationAndDownRevisitsSource() {
+        let displays = [1, 2, 3]
+        let windows = [1: [11, 12], 2: [21], 3: [31, 32]]
+        let order = displayPageOrder(displays, current: 3, previous: 1)
+        XCTAssertEqual(order, [3, 1, 2])
+        var session = SpacePager(currentPage: 3, windows: [31, 32], currentWindow: 31, direction: 1)
+        session.setPages(order.map { ($0, windows[$0] ?? []) })
+        XCTAssertEqual(session.page, 3)
+        XCTAssertEqual(session.selected, 32)
+        session.changePage(1)
+        XCTAssertEqual(session.page, 1)
+        XCTAssertEqual(session.selected, 11)
+        XCTAssertEqual(displayPageOrder([2, 3], current: 3, previous: 1), [3, 2])
+    }
+
     func testWindowMovedToAnotherDisplayOnlyAppearsOnItsNewPage() {
         let before = [(id: 1, app: 10, display: 1), (id: 2, app: 20, display: 1), (id: 3, app: 20, display: 2)]
         var after = before

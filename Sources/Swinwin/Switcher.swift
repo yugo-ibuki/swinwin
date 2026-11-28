@@ -10,6 +10,11 @@ final class Switcher {
         case current
         case visibleDisplay(CGDirectDisplayID)
         case offSpace(UInt64, CGDirectDisplayID)
+
+        var isOffSpace: Bool {
+            if case .offSpace = self { return true }
+            return false
+        }
     }
 
     private struct Page {
@@ -21,16 +26,18 @@ final class Switcher {
     private final class Session {
         let modifier: CGEventFlags
         let display: Display
+        let baseDisplay: CGDirectDisplayID?
         let model: OverlayModel
         var pager: SpacePager<PageID, CGWindowID>
         var pages: [Page]
         var loadingSpaces: Bool
         var queuedSpaceSteps = 0
 
-        init(modifier: CGEventFlags, display: Display, model: OverlayModel, current: Page,
+        init(modifier: CGEventFlags, display: Display, baseDisplay: CGDirectDisplayID?, model: OverlayModel, current: Page,
              front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
             self.modifier = modifier
             self.display = display
+            self.baseDisplay = baseDisplay
             self.model = model
             self.pages = [current]
             self.pager = SpacePager(currentPage: current.id, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
@@ -44,7 +51,13 @@ final class Switcher {
         let id: CGWindowID
     }
 
+    private struct DisplayAnchor {
+        let window: WindowIdentity
+        let previousDisplay: CGDirectDisplayID?
+    }
+
     private let overlay = Overlay()
+    private var displayAnchor: DisplayAnchor?
     private var windowOrder = StableWindowOrder<WindowIdentity>()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -66,7 +79,7 @@ final class Switcher {
             if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
         } else {
             stop()
-            let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+            let mask = [CGEventType.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
             guard let newTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                                eventsOfInterest: mask, callback: { _, type, event, context in
                 guard let context else { return Unmanaged.passUnretained(event) }
@@ -94,7 +107,8 @@ final class Switcher {
         settings.setKeyboardActive(false)
     }
 
-    func cancel() {
+    func cancel(preserveDisplayAnchor: Bool = false) {
+        if !preserveDisplayAnchor { displayAnchor = nil }
         pendingFocus = nil
         movingBetweenSpaces = false
         finish(commit: false, fade: false)
@@ -102,7 +116,7 @@ final class Switcher {
 
     func activeSpaceChanged() {
         // A Space change initiated by an accepted selection should not cancel its final focus step.
-        if !movingBetweenSpaces { cancel() }
+        if !movingBetweenSpaces { cancel(preserveDisplayAnchor: true) }
     }
 
     private func handle(_ type: CGEventType, event: CGEvent) -> Bool {
@@ -110,6 +124,11 @@ final class Switcher {
             cancel()
             swallowedKeys.removeAll()
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return false
+        }
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            // A click outside the switcher can make another window of the same app key.
+            if session == nil { displayAnchor = nil }
             return false
         }
         if type == .flagsChanged {
@@ -153,8 +172,12 @@ final class Switcher {
         if currentAppOnly && (frontPID == nil || frontPID == ProcessInfo.processInfo.processIdentifier) { return false }
         let displays = NSScreen.screens.map { Display(screen: $0) }
         let visibleWindows = WindowAccess.windows(displays: displays)
-        // Use the live z-order only to identify the front window, never to reorder known cards.
-        let front = visibleWindows.first { $0.pid == frontPID }
+        // The selected window can be key even when a sibling on another display is above it in the global z-order.
+        let focusedBySwitcher = displayAnchor.flatMap { anchor in
+            visibleWindows.first { $0.pid == frontPID && WindowIdentity(pid: $0.pid, id: $0.id) == anchor.window }
+        }
+        if focusedBySwitcher == nil { displayAnchor = nil }
+        let front = focusedBySwitcher ?? visibleWindows.first { $0.pid == frontPID }
         let windows = windowOrder.sort(visibleWindows) { WindowIdentity(pid: $0.pid, id: $0.id) }
         let location = NSEvent.mouseLocation
         let pointer = displays.first { $0.screen.frame.contains(location) }?.id
@@ -163,18 +186,20 @@ final class Switcher {
         guard let destination = preferences.placement.resolve(active: front?.displayID, pointer: pointer, primary: primary),
               let display = displays.first(where: { $0.id == destination }) else { return false }
         let includeSpaces = preferences.otherSpaces && SpaceAccess.isAvailable
+        let includeDisplays = preferences.otherScreens && displays.count > 1
+        let usePages = includeSpaces || includeDisplays
         let application = currentAppOnly ? frontPID : nil
         let candidates = eligibleWindows(windows, application: application, baseScreen: base,
-                                         includeOtherScreens: preferences.otherScreens && !includeSpaces,
+                                         includeOtherScreens: false,
                                          appOf: { $0.pid }, screenOf: { $0.displayID })
-        guard includeSpaces || !candidates.isEmpty else { return false }
-        let displayName = preferences.otherScreens && displays.count > 1 ? displays.first { $0.id == base }?.screen.localizedName : nil
-        let current = Page(id: .current, title: displayName.map { "現在の Space · \($0)" } ?? "現在の Space", windows: candidates)
+        guard usePages || !candidates.isEmpty else { return false }
+        let displayName = includeDisplays ? displays.first { $0.id == base }?.screen.localizedName : nil
+        let current = Page(id: .current, title: displayName.map { "\($0)（現在）" } ?? "現在の Space", windows: candidates)
         let cardWidth = min(max(120, preferences.thumbnailWidth), 280, max(72, display.screen.visibleFrame.width - 48))
-        let model = OverlayModel(windows: candidates, selected: nil, pageTitle: includeSpaces ? current.title : nil,
+        let model = OverlayModel(windows: candidates, selected: nil, pageTitle: usePages ? current.title : nil,
                                  cardWidth: cardWidth, showIcons: preferences.largeIcons, highQuality: preferences.highQuality)
-        let newSession = Session(modifier: modifier, display: display, model: model, current: current,
-                                 front: front?.id, direction: direction, loadingSpaces: includeSpaces)
+        let newSession = Session(modifier: modifier, display: display, baseDisplay: base, model: model, current: current,
+                                 front: front?.id, direction: direction, loadingSpaces: usePages)
         model.selected = newSession.pager.selected
         model.onPageChange = { [weak self, weak newSession] direction in
             guard let self, let newSession, self.session === newSession else { return }
@@ -187,13 +212,15 @@ final class Switcher {
         pendingFocus = nil
         movingBetweenSpaces = false
         session = newSession
-        if includeSpaces {
+        if usePages {
+            let previousDisplay = displayAnchor?.previousDisplay
             Task { [weak self, weak newSession] in
-                let snapshot = await self?.readSpaces()
+                let snapshot = includeSpaces ? await self?.readSpaces() : nil
                 guard let self, let newSession, self.session === newSession else { return }
                 newSession.loadingSpaces = false
                 self.installPages(snapshot, into: newSession, displays: displays, base: base,
-                                  application: application, otherScreens: preferences.otherScreens, visible: windows)
+                                  previousDisplay: previousDisplay, application: application, otherScreens: includeDisplays,
+                                  otherSpaces: includeSpaces, visible: windows)
             }
         }
         let delay = min(max(preferences.delay, 0), 1000)
@@ -201,7 +228,7 @@ final class Switcher {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled, let self, let newSession, self.session === newSession else { return }
             self.overlay.show(newSession.model, on: newSession.display.screen, appearance: preferences.appearance,
-                              capture: self.settings.screenRecording)
+                              capture: self.settings.screenRecording, includeOtherSpaces: includeSpaces)
         }
         return true
     }
@@ -213,9 +240,11 @@ final class Switcher {
     }
 
     private func installPages(_ snapshot: SpaceAccess.Snapshot?, into session: Session, displays: [Display],
-                              base: CGDirectDisplayID?, application: pid_t?, otherScreens: Bool, visible: [WindowInfo]) {
+                              base: CGDirectDisplayID?, previousDisplay: CGDirectDisplayID?, application: pid_t?,
+                              otherScreens: Bool, otherSpaces: Bool, visible: [WindowInfo]) {
         let eligibleDisplays = displays.filter { otherScreens || $0.id == base }
-        let displayOrder = eligibleDisplays.filter { $0.id == base } + eligibleDisplays.filter { $0.id != base }
+        let displayOrder = displayPageOrder(eligibleDisplays.map(\.id), current: base, previous: previousDisplay)
+            .compactMap { id in eligibleDisplays.first { $0.id == id } }
         let desktops = snapshot?.desktops ?? []
         let membership = snapshot?.windows ?? [:]
         let offSpaceIDs = Set(membership.values.flatMap { $0 }).subtracting(visible.map(\.id))
@@ -235,8 +264,9 @@ final class Switcher {
             let suffix = eligibleDisplays.count > 1 ? " · \(display.screen.localizedName)" : ""
             let liveWindows = isBase ? initialPage.windows : liveGroups[display.id] ?? []
             let liveTitle = spaces.first(where: \.current)?.number.map { "デスクトップ \($0)" } ?? "表示中の Space"
-            let live = Page(id: isBase ? .current : .visibleDisplay(display.id),
-                            title: liveTitle + (isBase ? "（現在）" : "（表示中）") + suffix, windows: liveWindows)
+            let title = otherSpaces ? liveTitle + (isBase ? "（現在）" : "（表示中）") + suffix
+                : display.screen.localizedName + (isBase ? "（現在）" : "")
+            let live = Page(id: isBase ? .current : .visibleDisplay(display.id), title: title, windows: liveWindows)
             if !spaces.contains(where: \.current), isBase || !liveWindows.isEmpty { pages.append(live) }
             for space in spaces {
                 if space.current {
@@ -250,6 +280,10 @@ final class Switcher {
             }
         }
         if !pages.contains(where: { $0.id == .current }) { pages.insert(initialPage, at: 0) }
+        if otherScreens {
+            // On multiple displays, a single down arrow revisits the previous live display, before hidden Spaces.
+            pages = pages.filter { !$0.id.isOffSpace } + pages.filter { $0.id.isOffSpace }
+        }
         session.pages = pages
         session.pager.setPages(pages.map { ($0.id, $0.windows.map(\.id)) })
         let steps = session.queuedSpaceSteps % pages.count
@@ -292,13 +326,14 @@ final class Switcher {
         let ticket = UUID()
         pendingFocus = ticket
         if case let .offSpace(space, displayID) = session.pager.page {
-            focusAcrossSpaces(window, space: space, displayID: displayID, ticket: ticket)
+            focusAcrossSpaces(window, space: space, displayID: displayID, from: session.baseDisplay, ticket: ticket)
         } else {
-            resolveAndFocus(window, ticket: ticket)
+            resolveAndFocus(window, from: session.baseDisplay, ticket: ticket)
         }
     }
 
-    private func focusAcrossSpaces(_ window: WindowInfo, space: UInt64, displayID: CGDirectDisplayID, ticket: UUID) {
+    private func focusAcrossSpaces(_ window: WindowInfo, space: UInt64, displayID: CGDirectDisplayID,
+                                   from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
         Task { [weak self] in
             guard let self, self.pendingFocus == ticket else { return }
             var delegated = false
@@ -324,7 +359,7 @@ final class Switcher {
                 SpaceAccess.isCurrent(space) && WindowAccess.isLive(window, onScreenOnly: true)
             }) else { return }
             delegated = true
-            self.resolveAndFocus(window, ticket: ticket)
+            self.resolveAndFocus(window, from: sourceDisplay, ticket: ticket)
         }
     }
 
@@ -337,7 +372,7 @@ final class Switcher {
         return pendingFocus == ticket && condition()
     }
 
-    private func resolveAndFocus(_ window: WindowInfo, ticket: UUID) {
+    private func resolveAndFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
         let pid = window.pid, id = window.id
         // AX lookups can block on an unresponsive app. Never perform them inside the event tap.
         focusQueue.async { [weak self] in
@@ -347,7 +382,10 @@ final class Switcher {
                 self.pendingFocus = nil
                 self.movingBetweenSpaces = false
                 if WindowAccess.focus(window, resolved: resolved) {
-                    self.windowOrder.promote(WindowIdentity(pid: pid, id: id))
+                    let identity = WindowIdentity(pid: pid, id: id)
+                    self.windowOrder.promote(identity)
+                    let previous = sourceDisplay == window.displayID ? self.displayAnchor?.previousDisplay : sourceDisplay
+                    self.displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
                 }
             }
         }

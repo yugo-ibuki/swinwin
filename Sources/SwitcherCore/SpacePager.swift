@@ -5,6 +5,16 @@ public func windowsByScreen<Window, App: Equatable, Screen: Hashable>(
     Dictionary(grouping: windows.filter { window in application.map { appOf(window) == $0 } ?? true }, by: screenOf)
 }
 
+/// When switching displays, show the destination first and keep the source one step away.
+public func displayPageOrder<ID: Equatable>(_ displays: [ID], current: ID?, previous: ID?) -> [ID] {
+    let preferred = [current, previous].compactMap { $0 }
+    var ordered: [ID] = []
+    for id in preferred + displays where displays.contains(id) && !ordered.contains(id) {
+        ordered.append(id)
+    }
+    return ordered
+}
+
 /// A Dock swipe moves one slot in actual Mission Control order, even past a Space we do not list.
 public func nextSpaceStep<ID: Equatable>(from current: ID, toward target: ID, in order: [ID]) -> (space: ID, direction: Int)? {
     guard let start = order.firstIndex(of: current), let end = order.firstIndex(of: target), start != end else { return nil }

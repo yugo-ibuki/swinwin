@@ -162,7 +162,7 @@ private final class OverlayHostingView: NSHostingView<OverlayView> {
 final class Overlay {
     private var panel: NSPanel?
 
-    func show(_ model: OverlayModel, on screen: NSScreen, appearance: String, capture: Bool) {
+    func show(_ model: OverlayModel, on screen: NSScreen, appearance: String, capture: Bool, includeOtherSpaces: Bool) {
         let frame = frame(for: model, on: screen)
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -179,7 +179,7 @@ final class Overlay {
         self.panel = panel
         if capture {
             model.loadPreviews(visibleCount: Int(ceil(screen.visibleFrame.width / (model.cardWidth + 8))),
-                               scale: screen.backingScaleFactor, includeOtherSpaces: model.pageTitle != nil)
+                               scale: screen.backingScaleFactor, includeOtherSpaces: includeOtherSpaces)
         }
     }
 
