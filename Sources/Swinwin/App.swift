@@ -20,6 +20,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.refreshLoginStatus()
         createMenu()
         switcher.refresh()
+        if CommandLine.arguments.contains("--request-accessibility"), !settings.accessibility {
+            openSettings()
+            settings.requestAccessibility()
+        }
         permissionTimer = Timer(timeInterval: 1, target: self, selector: #selector(refreshPermissions), userInfo: nil, repeats: true)
         if let permissionTimer { RunLoop.main.add(permissionTimer, forMode: .common) }
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),

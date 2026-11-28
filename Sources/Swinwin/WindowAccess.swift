@@ -24,9 +24,20 @@ struct WindowAccess {
     struct FocusTarget {
         let app: AXUIElement
         let window: AXUIElement
-        let bounds: CGRect
-        let title: String
+        // Only a match made without a window ID needs its geometry and title revalidated.
+        let fingerprint: (bounds: CGRect, title: String)?
     }
+
+    private typealias GetWindowID = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+
+    // AX has no public API to map an AX window to its WindowServer ID. Resolve this optional
+    // symbol at runtime so the conservative public-API fallback still works if it is unavailable.
+    private static let getWindowID: GetWindowID? = {
+        guard let handle = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(handle) }
+        guard let symbol = dlsym(handle, "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: GetWindowID.self)
+    }()
 
     @MainActor
     static func windows(displays: [Display]) -> [WindowInfo] {
@@ -54,8 +65,23 @@ struct WindowAccess {
             (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
             (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
         }
-        guard let live = rows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }),
-              let liveBounds = bounds(of: live) else { return nil }
+        guard let live = rows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }) else { return nil }
+
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard let axWindows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        var unidentified: [AXUIElement] = []
+        for window in axWindows {
+            AXUIElementSetMessagingTimeout(window, 0.15)
+            var windowID = kCGNullWindowID
+            if let getWindowID, getWindowID(window, &windowID) == .success, windowID != kCGNullWindowID {
+                if windowID == id { return FocusTarget(app: app, window: window, fingerprint: nil) }
+            } else {
+                unidentified.append(window)
+            }
+        }
+
+        guard !unidentified.isEmpty, let liveBounds = bounds(of: live) else { return nil }
         let liveTitle = live[kCGWindowName as String] as? String ?? ""
         let siblings = rows.compactMap { row -> (bounds: CGRect, title: String)? in
             guard let bounds = bounds(of: row) else { return nil }
@@ -63,11 +89,8 @@ struct WindowAccess {
         }
         guard matchingWindowIndex(bounds: liveBounds, title: liveTitle, candidates: siblings) != nil else { return nil }
 
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.15)
         let names = [kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute] as CFArray
-        let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { window -> (AXUIElement, CGRect, String)? in
-            AXUIElementSetMessagingTimeout(window, 0.15)
+        let windows = unidentified.compactMap { window -> (AXUIElement, CGRect, String)? in
             var rawValues: CFArray?
             let result = AXUIElementCopyMultipleAttributeValues(window, names, [], &rawValues)
             guard result == .success, let values = rawValues as? [CFTypeRef], values.count == 3,
@@ -77,15 +100,16 @@ struct WindowAccess {
         }
         guard let index = matchingWindowIndex(bounds: liveBounds, title: liveTitle,
                                               candidates: windows.map { (bounds: $0.1, title: $0.2) }) else { return nil }
-        return FocusTarget(app: app, window: windows[index].0, bounds: liveBounds, title: liveTitle)
+        return FocusTarget(app: app, window: windows[index].0, fingerprint: (liveBounds, liveTitle))
     }
 
     @MainActor
     static func focus(_ target: WindowInfo, resolved: FocusTarget) {
         guard !target.owner.isTerminated, windowRows().contains(where: { row in
-            (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id &&
-            (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid &&
-            bounds(of: row) == resolved.bounds && (row[kCGWindowName as String] as? String ?? "") == resolved.title
+            guard (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id,
+                  (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid else { return false }
+            guard let fingerprint = resolved.fingerprint else { return true }
+            return bounds(of: row) == fingerprint.bounds && (row[kCGWindowName as String] as? String ?? "") == fingerprint.title
         }) else { return }
         let window = resolved.window
         // Don't activate the app when the target disappeared or did not accept a raise.
