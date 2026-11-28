@@ -118,16 +118,26 @@ struct WindowAccess {
 
     @MainActor
     static func focus(_ target: WindowInfo, resolved: FocusTarget?) -> Bool {
-        guard AXIsProcessTrusted(), !target.owner.isTerminated, let live = windowRows().first(where: { row in
+        guard AXIsProcessTrusted(), !target.owner.isTerminated else { return false }
+        let rows = windowRows()
+        guard let live = rows.first(where: { row in
             (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.id &&
             (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid
         }) else { return false }
-        guard let resolved else {
-            return focusFallback(target, resolved: nil, reason: "AX window not found")
-        }
-        if let fingerprint = resolved.fingerprint,
+        let validated: FocusTarget?
+        if let fingerprint = resolved?.fingerprint,
            bounds(of: live) != fingerprint.bounds || (live[kCGWindowName as String] as? String ?? "") != fingerprint.title {
-            return focusFallback(target, resolved: nil, reason: "AX window changed")
+            validated = nil
+        } else {
+            validated = resolved
+        }
+        // AXFrontmost and app activation can also bring sibling windows forward on other displays.
+        // When that is possible, use the exact window ID and never fall back to app-wide activation.
+        if hasSiblingOnAnotherDisplay(target, live: live, rows: rows) {
+            return focusByWindowID(target, resolved: validated)
+        }
+        guard let resolved = validated else {
+            return focusFallback(target, resolved: nil, reason: resolved == nil ? "AX window not found" : "AX window changed")
         }
         let window = resolved.window
         let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -145,10 +155,29 @@ struct WindowAccess {
     }
 
     @MainActor
+    private static func hasSiblingOnAnotherDisplay(_ target: WindowInfo, live: [String: Any], rows: [[String: Any]]) -> Bool {
+        let screens = NSScreen.screens.map { Display(screen: $0) }.map { (id: $0.id, bounds: $0.bounds) }
+        guard screens.count > 1 else { return false }
+        let display = bounds(of: live).flatMap { screenContaining($0, in: screens) } ?? target.displayID
+        return rows.contains { row in
+            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid,
+                  (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value != target.id,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  ((row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+                  let frame = bounds(of: row), frame.width >= 48, frame.height >= 36,
+                  let siblingDisplay = screenContaining(frame, in: screens) else { return false }
+            return siblingDisplay != display
+        }
+    }
+
+    @MainActor
     private static func focusFallback(_ target: WindowInfo, resolved: FocusTarget?, reason: String) -> Bool {
         if activateSingleWindow(target, reason: reason) { return true }
-        // With a genuine second window, never ask macOS to activate the app as a whole.
-        // The on-screen WindowServer ID still lets us target the exact window.
+        return focusByWindowID(target, resolved: resolved)
+    }
+
+    @MainActor
+    private static func focusByWindowID(_ target: WindowInfo, resolved: FocusTarget?) -> Bool {
         guard SpaceAccess.requestVisibleFocus(target) else { return false }
         if let resolved {
             AXUIElementSetAttributeValue(resolved.window, kAXMainAttribute as CFString, kCFBooleanTrue)
