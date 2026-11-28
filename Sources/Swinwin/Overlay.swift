@@ -6,6 +6,12 @@ import SwiftUI
 struct OverlayDisplayBlock: Identifiable {
     let id: CGDirectDisplayID
     let title: String
+    let spaces: [OverlaySpaceBlock]
+}
+
+struct OverlaySpaceBlock: Identifiable {
+    let id: CGWindowID
+    let title: String?
     let windows: [WindowInfo]
 }
 
@@ -15,10 +21,20 @@ private enum BlockLayout {
     static let titleGap: CGFloat = 5
     static let titleHeight: CGFloat = 15
     static let cardGap: CGFloat = 8
+    static let spaceGap: CGFloat = 8
+    static let spacePadding: CGFloat = 6
+    static let spaceTitleHeight: CGFloat = 14
     static var extraHeight: CGFloat { padding * 2 + titleGap + titleHeight }
+    static var extraSpaceHeight: CGFloat { spacePadding * 2 + titleGap + spaceTitleHeight }
 
-    static func width(cards: Int, cardWidth: CGFloat) -> CGFloat {
-        CGFloat(cards) * cardWidth + CGFloat(max(cards - 1, 0)) * cardGap + padding * 2
+    static func cardsWidth(count: Int, cardWidth: CGFloat) -> CGFloat {
+        CGFloat(count) * cardWidth + CGFloat(max(count - 1, 0)) * cardGap
+    }
+
+    static func innerWidth(_ block: OverlayDisplayBlock, cardWidth: CGFloat) -> CGFloat {
+        block.spaces.reduce(CGFloat(max(block.spaces.count - 1, 0)) * spaceGap) { width, space in
+            width + cardsWidth(count: space.windows.count, cardWidth: cardWidth) + (space.title == nil ? 0 : 2 * spacePadding)
+        }
     }
 }
 
@@ -104,7 +120,6 @@ final class OverlayModel: ObservableObject {
     @Published var windows: [WindowInfo] { didSet { schedulePreviews() } }
     @Published var pageTitle: String?
     @Published var displayBlocks: [OverlayDisplayBlock] = []
-    @Published var originLabels: [CGWindowID: String] = [:]
     @Published var canChangePage = false
     let cardWidth: CGFloat
     let showIcons: Bool
@@ -305,11 +320,10 @@ struct OverlayView: View {
             Label(block.title, systemImage: "display")
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
-                .frame(maxWidth: BlockLayout.width(cards: block.windows.count, cardWidth: model.cardWidth) - 2 * BlockLayout.padding,
-                       alignment: .leading)
+                .frame(maxWidth: BlockLayout.innerWidth(block, cardWidth: model.cardWidth), alignment: .leading)
                 .frame(height: BlockLayout.titleHeight)
-            HStack(spacing: BlockLayout.cardGap) {
-                ForEach(block.windows, content: cardButton)
+            HStack(alignment: .bottom, spacing: BlockLayout.spaceGap) {
+                ForEach(block.spaces, content: spaceBlock)
             }
         }
         .padding(BlockLayout.padding)
@@ -317,6 +331,31 @@ struct OverlayView: View {
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.18)) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(block.title)
+    }
+
+    private func spaceBlock(_ block: OverlaySpaceBlock) -> some View {
+        let row = HStack(spacing: BlockLayout.cardGap) {
+            ForEach(block.windows, content: cardButton)
+        }
+        return Group {
+            if let title = block.title {
+                VStack(alignment: .leading, spacing: BlockLayout.titleGap) {
+                    Text(title)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(width: BlockLayout.cardsWidth(count: block.windows.count, cardWidth: model.cardWidth),
+                               height: BlockLayout.spaceTitleHeight, alignment: .leading)
+                    row
+                }
+                .padding(BlockLayout.spacePadding)
+                .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.16)) }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(title)
+            } else {
+                row
+            }
+        }
     }
 
     private func cardButton(_ window: WindowInfo) -> some View {
@@ -343,14 +382,6 @@ struct OverlayView: View {
             }
             .frame(width: model.cardWidth - 16, height: model.cardWidth * 0.62)
             .clipped()
-            .overlay(alignment: .topTrailing) {
-                if let origin = model.originLabels[window.id] {
-                    Text(origin).font(.system(size: 9, weight: .medium)).lineLimit(1)
-                        .padding(.horizontal, 5).padding(.vertical, 3)
-                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(4)
-                }
-            }
             Text(window.label).font(.system(size: 12, weight: selected ? .semibold : .regular))
                 .lineLimit(1).truncationMode(.middle).frame(width: model.cardWidth - 16, height: 18)
         }
@@ -449,11 +480,13 @@ final class Overlay {
         let available = screen.visibleFrame
         let grouped = !model.displayBlocks.isEmpty
         let desired = grouped ? model.displayBlocks.reduce(20 + CGFloat(model.displayBlocks.count - 1) * BlockLayout.gap) {
-            $0 + BlockLayout.width(cards: $1.windows.count, cardWidth: model.cardWidth)
+            $0 + BlockLayout.innerWidth($1, cardWidth: model.cardWidth) + 2 * BlockLayout.padding
         } : CGFloat(model.windows.count) * (model.cardWidth + BlockLayout.cardGap) + 12
         let hasHeader = model.pageTitle != nil
+        let hasSpaces = model.displayBlocks.contains { $0.spaces.contains { $0.title != nil } }
         let width = min(max(72, available.width - 28), max(hasHeader ? 300 : 0, desired))
-        let height = ceil(model.cardWidth * 0.62 + 60 + (hasHeader ? 36 : 0) + (grouped ? BlockLayout.extraHeight : 0))
+        let height = ceil(model.cardWidth * 0.62 + 60 + (hasHeader ? 36 : 0) + (grouped ? BlockLayout.extraHeight : 0)
+                          + (hasSpaces ? BlockLayout.extraSpaceHeight : 0))
         return CGRect(x: available.midX - width / 2, y: available.midY - height / 2, width: width, height: height).integral
     }
 

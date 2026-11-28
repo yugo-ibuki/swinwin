@@ -54,6 +54,23 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(pager.pageContaining(21), 1)
     }
 
+    func testOverviewDesktopBlocksFollowTabOrderEvenWhenPagesInterleaveDisplays() throws {
+        let displays = [11: 1, 12: 1, 13: 1, 14: 1, 21: 2, 22: 2]
+        var pager = SpacePager(currentPage: 0, windows: [11, 12], currentWindow: 11, direction: 1)
+        pager.setPages([(0, [11, 12]), (1, [21]), (2, [13, 14]), (3, [22])])
+        pager.toggleOverview(groupedBy: { displays[$0] })
+        let candidates = try XCTUnwrap(pager.overviewCandidates)
+        let blocks = blocksInFirstSeenOrder(candidates, by: { displays[$0] }).map { display in
+            blocksInFirstSeenOrder(display.items, by: { pager.pageContaining($0) }).map(\.items)
+        }
+        XCTAssertEqual(blocks, [[[11, 12], [13, 14]], [[21], [22]]])
+        XCTAssertEqual(blocks.flatMap { $0 }.flatMap { $0 }, candidates)
+        pager.advanceWindow(1)
+        pager.toggleOverview()
+        XCTAssertEqual(pager.page, 2)
+        XCTAssertEqual(pager.selected, 13)
+    }
+
     func testOverviewCanStartOnAnEmptyPageAndPageKeysLeaveIt() {
         var pager = SpacePager(currentPage: 0, windows: [], currentWindow: Optional<Int>.none, direction: 1)
         pager.toggleOverview()

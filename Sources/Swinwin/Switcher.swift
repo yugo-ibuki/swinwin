@@ -368,20 +368,24 @@ final class Switcher {
 
     private func showPage(_ session: Session) {
         if let overview = session.pager.overviewCandidates {
-            let entries = session.pages.flatMap { page in page.windows.map { ($0.id, (window: $0, spaceLabel: page.spaceLabel)) } }
-            let byID = Dictionary(entries, uniquingKeysWith: { first, _ in first })
-            let windows = overview.compactMap { byID[$0]?.window }
-            session.model.windows = windows
-            session.model.displayBlocks = blocksInFirstSeenOrder(windows, by: \.displayID).map { block in
-                OverlayDisplayBlock(id: block.key, title: session.displayNames[block.key] ?? "ディスプレイ", windows: block.items)
+            let entries = session.pages.flatMap { page in
+                page.windows.map { ($0.id, (window: $0, page: page.id, label: page.spaceLabel)) }
             }
-            session.model.originLabels = byID.compactMapValues(\.spaceLabel)
+            let byID = Dictionary(entries, uniquingKeysWith: { first, _ in first })
+            let ordered = overview.compactMap { byID[$0] }
+            session.model.windows = ordered.map(\.window)
+            session.model.displayBlocks = blocksInFirstSeenOrder(ordered, by: \.window.displayID).map { display in
+                let spaces = blocksInFirstSeenOrder(display.items, by: \.page).compactMap { space -> OverlaySpaceBlock? in
+                    guard let first = space.items.first else { return nil }
+                    return OverlaySpaceBlock(id: first.window.id, title: first.label, windows: space.items.map(\.window))
+                }
+                return OverlayDisplayBlock(id: display.key, title: session.displayNames[display.key] ?? "ディスプレイ", spaces: spaces)
+            }
             session.model.pageTitle = "すべての候補（W で戻る）"
         } else {
             guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }
             session.model.windows = page.windows
             session.model.displayBlocks = []
-            session.model.originLabels = [:]
             session.model.pageTitle = page.title
         }
         session.model.selected = session.pager.selected
