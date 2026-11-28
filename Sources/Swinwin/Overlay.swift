@@ -113,18 +113,6 @@ final class OverlayModel: ObservableObject {
     }
 }
 
-private struct DesktopBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .hudWindow
-        view.blendingMode = .behindWindow
-        view.state = .active // The switcher panel deliberately does not become key.
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
-}
-
 struct OverlayView: View {
     @ObservedObject var model: OverlayModel
     @Environment(\.colorScheme) private var colorScheme
@@ -155,9 +143,7 @@ struct OverlayView: View {
             if reduceTransparency {
                 colorScheme == .dark ? Color(white: 0.13) : Color(white: 0.25)
             } else {
-                DesktopBlur()
-                    .overlay { Color.black.opacity(colorScheme == .dark ? 0.28 : 0.48) }
-                    .accessibilityHidden(true)
+                Color.black.opacity(colorScheme == .dark ? 0.12 : 0.36)
                     .allowsHitTesting(false)
             }
         }
@@ -263,6 +249,39 @@ private final class OverlayHostingView: NSHostingView<OverlayView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+private final class OverlayBackdrop: NSVisualEffectView {
+    private static let roundedMask: NSImage = {
+        let radius: CGFloat = 15
+        let side = radius * 2 + 1
+        let mask = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        mask.resizingMode = .stretch
+        return mask
+    }()
+
+    let hostingView: OverlayHostingView
+
+    init(rootView: OverlayView) {
+        hostingView = OverlayHostingView(rootView: rootView)
+        let frame = CGRect(x: 0, y: 0, width: rootView.width, height: rootView.height)
+        super.init(frame: frame)
+        // Let AppKit composite the material directly behind the panel, outside SwiftUI's clipping.
+        blendingMode = .behindWindow
+        material = .popover
+        state = .active // The switcher deliberately does not become key.
+        maskImage = Self.roundedMask
+        hostingView.frame = bounds
+        hostingView.autoresizingMask = [.width, .height]
+        addSubview(hostingView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 @MainActor
 final class Overlay {
     private var panel: NSPanel?
@@ -286,7 +305,7 @@ final class Overlay {
         let panel = reusablePanel ?? makePanel(frame: frame)
         reusablePanel = nil
         panel.appearance = appearance == "system" ? nil : NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
-        panel.contentView = OverlayHostingView(rootView: OverlayView(model: model, width: frame.width, height: frame.height))
+        panel.contentView = OverlayBackdrop(rootView: OverlayView(model: model, width: frame.width, height: frame.height))
         panel.setFrame(frame, display: false)
         panel.alphaValue = 1
         panel.ignoresMouseEvents = false
@@ -301,7 +320,7 @@ final class Overlay {
     func updatePage(_ model: OverlayModel, on screen: NSScreen) {
         guard let panel else { return }
         let frame = frame(for: model, on: screen)
-        (panel.contentView as? OverlayHostingView)?.rootView = OverlayView(model: model, width: frame.width, height: frame.height)
+        (panel.contentView as? OverlayBackdrop)?.hostingView.rootView = OverlayView(model: model, width: frame.width, height: frame.height)
         panel.setFrame(frame, display: true)
     }
 
