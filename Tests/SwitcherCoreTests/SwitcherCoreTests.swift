@@ -24,6 +24,17 @@ final class SwitcherCoreTests: XCTestCase {
         XCTAssertNil(Selection<Int>(candidates: [], current: nil, direction: 1))
     }
 
+    func testWindowOrderDoesNotChangeWhenAnAppRaisesItsWindows() {
+        var order = StableWindowOrder<Int>()
+        XCTAssertEqual(order.sort([1, 2, 3, 4], id: { $0 }), [1, 2, 3, 4])
+        // Suppose selecting 4 brings both windows 4 and 2 forward (same app).
+        let next = order.sort([4, 2, 1, 3], id: { $0 })
+        XCTAssertEqual(next, [1, 2, 3, 4])
+        XCTAssertEqual(Selection(candidates: next, current: 4, direction: 1)?.selected, 1)
+        XCTAssertEqual(order.sort([5, 4, 2, 1], id: { $0 }), [1, 2, 4, 5])
+        XCTAssertEqual(order.sort([5, 3, 4, 1], id: { $0 }), [1, 3, 4, 5])
+    }
+
     func testDisplayScopeAndOverlayDestinationAreIndependent() {
         struct Window { let id: Int; let pid: Int; let display: Int }
         let windows = [Window(id: 1, pid: 100, display: 10), Window(id: 2, pid: 100, display: 20),

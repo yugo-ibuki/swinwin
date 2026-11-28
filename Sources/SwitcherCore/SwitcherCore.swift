@@ -39,6 +39,41 @@ public func eligibleWindows<Window, App: Equatable, Screen: Equatable>(
     }
 }
 
+/// Remember window order without treating app-wide z-order changes as individual selections.
+public struct StableWindowOrder<ID: Hashable> {
+    private var rank: [ID: Int] = [:]
+    private var nextRank = 0
+    private var frontRank = 0
+
+    public init() {}
+
+    public mutating func promote(_ id: ID) {
+        guard let current = rank[id], current != frontRank else { return }
+        frontRank -= 1
+        rank[id] = frontRank
+    }
+
+    public mutating func sort<Window>(_ windows: [Window], id: (Window) -> ID) -> [Window] {
+        let entries = windows.map { window -> (id: ID, rank: Int, window: Window) in
+            let key = id(window)
+            if let existing = rank[key] { return (key, existing, window) }
+            let assigned = nextRank
+            nextRank += 1
+            rank[key] = assigned
+            return (key, assigned, window)
+        }.sorted { $0.rank < $1.rank }
+
+        // Bound the remembered IDs. When the cache fills, keep the visible windows and their order.
+        if rank.count > max(2048, entries.count * 2) {
+            rank.removeAll(keepingCapacity: true)
+            for (index, entry) in entries.enumerated() { rank[entry.id] = index }
+            nextRank = entries.count
+            frontRank = 0
+        }
+        return entries.map(\.window)
+    }
+}
+
 public struct Selection<ID: Equatable> {
     public let candidates: [ID]
     public private(set) var index: Int

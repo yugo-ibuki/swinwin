@@ -20,7 +20,13 @@ final class Switcher {
     }
 
     private let settings: Settings
+    private struct WindowIdentity: Hashable {
+        let pid: pid_t
+        let id: CGWindowID
+    }
+
     private let overlay = Overlay()
+    private var windowOrder = StableWindowOrder<WindowIdentity>()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var session: Session?
@@ -115,9 +121,10 @@ final class Switcher {
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if currentAppOnly && (frontPID == nil || frontPID == ProcessInfo.processInfo.processIdentifier) { return false }
         let displays = NSScreen.screens.map { Display(screen: $0) }
-        let windows = WindowAccess.windows(displays: displays)
-        // Core Graphics supplies front-to-back order on the currently visible Spaces.
-        let front = windows.first { $0.pid == frontPID }
+        let visibleWindows = WindowAccess.windows(displays: displays)
+        // Use the live z-order only to identify the front window, never to reorder known cards.
+        let front = visibleWindows.first { $0.pid == frontPID }
+        let windows = windowOrder.sort(visibleWindows) { WindowIdentity(pid: $0.pid, id: $0.id) }
         let location = NSEvent.mouseLocation
         let pointer = displays.first { $0.screen.frame.contains(location) }?.id
         let primary = displays.first { $0.id == CGMainDisplayID() }?.id ?? displays.first?.id
