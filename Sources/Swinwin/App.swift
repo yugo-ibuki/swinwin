@@ -1,0 +1,85 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let settings = Settings()
+    private lazy var switcher = Switcher(settings: settings)
+    private var settingsWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+    private var permissionTimer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        settings.applyDockPreference()
+        // Register on first run; respect any subsequent removal via System Settings.
+        if !UserDefaults.standard.bool(forKey: "completedFirstLaunch") {
+            UserDefaults.standard.set(true, forKey: "completedFirstLaunch")
+            settings.applyLoginPreference()
+            openSettings()
+        }
+        settings.refreshLoginStatus()
+        createMenu()
+        switcher.refresh()
+        permissionTimer = Timer(timeInterval: 1, target: self, selector: #selector(refreshPermissions), userInfo: nil, repeats: true)
+        if let permissionTimer { RunLoop.main.add(permissionTimer, forMode: .common) }
+        NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displaysChanged),
+                                                           name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        permissionTimer?.invalidate()
+        switcher.stop()
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
+    }
+
+    private func createMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: "swinwin")
+        if item.button?.image == nil { item.button?.title = "SW" }
+        item.button?.toolTip = "swinwin"
+        let menu = NSMenu()
+        let preferences = menu.addItem(withTitle: "swinwin の設定…", action: #selector(openSettings), keyEquivalent: ",")
+        preferences.target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "swinwin を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+    }
+
+    @objc private func openSettings() {
+        if settingsWindow == nil {
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 500),
+                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            window.title = "swinwin の設定"
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: SettingsView(settings: settings))
+            window.center()
+            settingsWindow = window
+        }
+        settings.refreshLoginStatus()
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func refreshPermissions() { switcher.refresh() }
+    @objc private func displaysChanged() { switcher.cancel() }
+}
+
+@main
+struct SwinwinApp {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+        withExtendedLifetime(delegate) {}
+    }
+}
