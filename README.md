@@ -11,6 +11,8 @@ macOS 14 以降と Swift 5.9 以降のツールチェーンが必要です。
 open dist/swinwin.app
 ```
 
+アプリアイコンの原本は `Support/AppIcon.svg` です。変更時だけ `librsvg` を用意して `bash scripts/generate-app-icon.sh` を実行してください。通常のビルドには不要です。
+
 `dist/swinwin.app` はローカル開発用の ad-hoc 署名付きです。常用する場合は、次のコマンドでビルドから起動までまとめて行えます。
 
 ```sh

@@ -20,9 +20,10 @@ config="${CONFIGURATION:-release}"
 swift build -c "$config" --product swinwin
 binary_dir=$(swift build -c "$config" --show-bin-path)
 app="$PWD/dist/swinwin.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary_dir/swinwin" "$app/Contents/MacOS/swinwin"
 install -m 644 Support/Info.plist "$app/Contents/Info.plist"
+install -m 644 Support/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --sign "${CODE_SIGN_IDENTITY:--}" "$app"
 printf '\nBuilt %s\n' "$app"
 
