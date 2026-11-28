@@ -353,7 +353,13 @@ final class Switcher {
                 guard self.pendingFocus == ticket else { return }
                 if SpaceAccess.isCurrent(space) { break }
                 guard let next = SpaceAccess.requestStep(window, desktop: space, displayID: displayID),
-                      await self.waitForSpace(ticket: ticket, checks: 20, condition: { SpaceAccess.isCurrent(next) }) else { return }
+                      await self.waitForSpace(ticket: ticket, checks: 20, condition: { SpaceAccess.isCurrent(next) }) else { break }
+            }
+            guard self.pendingFocus == ticket else { return }
+            if !SpaceAccess.isCurrent(space) {
+                guard await MissionControlAccess.select(window, desktop: space, displayID: displayID, stillRequested: {
+                    self.pendingFocus == ticket
+                }) else { return }
             }
             guard await self.waitForSpace(ticket: ticket, checks: 20, condition: {
                 SpaceAccess.isCurrent(space) && WindowAccess.isLive(window, onScreenOnly: true)

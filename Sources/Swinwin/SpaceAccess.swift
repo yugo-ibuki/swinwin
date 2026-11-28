@@ -100,6 +100,17 @@ struct SpaceAccess {
         readDesktops().contains { $0.id == space && $0.current }
     }
 
+    @MainActor
+    static func missionControlRoute(_ window: WindowInfo, desktop: UInt64, displayID: CGDirectDisplayID) -> (display: CGDirectDisplayID, spaces: [UInt64])? {
+        let desktops = readDesktops()
+        guard let api, !window.owner.isTerminated, WindowAccess.isLive(window, onScreenOnly: false),
+              let target = desktops.first(where: { $0.id == desktop }), !target.current,
+              windowIDs(in: desktop, api: api).contains(window.id) else { return nil }
+        let screen = target.display == "Main" ? CGMainDisplayID() : displayID
+        guard target.display == "Main" || displayUUID(screen) == target.display else { return nil }
+        return (screen, desktops.filter { $0.display == target.display }.map(\.id))
+    }
+
     /// If merely foregrounding the window did not switch Spaces, ask Dock to advance one Space.
     /// Do not warp the pointer; on a split setup, confirm it is on the display Dock will navigate.
     @MainActor

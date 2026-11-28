@@ -15,6 +15,13 @@ public func displayPageOrder<ID: Equatable>(_ displays: [ID], current: ID?, prev
     return ordered
 }
 
+/// Mission Control lists thumbnails in managed Space order. If the lists disagree,
+/// don't guess: pressing the wrong thumbnail would move to an unrelated Space.
+public func missionControlIndex<ID: Equatable>(for target: ID, spaces: [ID], thumbnailCount: Int) -> Int? {
+    guard spaces.count == thumbnailCount else { return nil }
+    return spaces.firstIndex(of: target)
+}
+
 /// A Dock swipe moves one slot in actual Mission Control order, even past a Space we do not list.
 public func nextSpaceStep<ID: Equatable>(from current: ID, toward target: ID, in order: [ID]) -> (space: ID, direction: Int)? {
     guard let start = order.firstIndex(of: current), let end = order.firstIndex(of: target), start != end else { return nil }

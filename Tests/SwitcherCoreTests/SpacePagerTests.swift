@@ -64,6 +64,15 @@ final class SpacePagerTests: XCTestCase {
         XCTAssertEqual(scoped[2]?.map(\.id), [1])
     }
 
+    func testMissionControlSelectsTheExactThumbnailOrAborts() {
+        let spaces = [13, 56, 4]
+        XCTAssertEqual(missionControlIndex(for: 4, spaces: spaces, thumbnailCount: 3), 2)
+        XCTAssertEqual(missionControlIndex(for: 56, spaces: spaces, thumbnailCount: 3), 1)
+        XCTAssertNil(missionControlIndex(for: 4, spaces: spaces, thumbnailCount: 2))
+        XCTAssertNil(missionControlIndex(for: 4, spaces: spaces, thumbnailCount: 4))
+        XCTAssertNil(missionControlIndex(for: 11, spaces: spaces, thumbnailCount: 3))
+    }
+
     func testFallbackSpaceStepsUseMissionControlOrderWithoutWrapping() {
         let order = [15, 20, 90]
         let right = nextSpaceStep(from: 15, toward: 90, in: order)
