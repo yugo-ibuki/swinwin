@@ -2,6 +2,27 @@ import AppKit
 import SwiftUI
 
 @MainActor
+private final class SettingsWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleCloseShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // The menu-bar-only app can receive key events without an active app menu.
+        if !handleCloseShortcut(event) { super.sendEvent(event) }
+    }
+
+    private func handleCloseShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "w" else { return false }
+        if !event.isARepeat { performClose(nil) }
+        return true
+    }
+}
+
+@MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = Settings()
     private lazy var switcher = Switcher(settings: settings)
@@ -60,7 +81,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 500),
+            let window = SettingsWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 500),
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = "swinwin の設定"
             window.isReleasedWhenClosed = false
