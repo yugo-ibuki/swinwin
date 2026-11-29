@@ -44,3 +44,5 @@
    ```
 
 </details>
+
+メンテナー向け：[リリース手順](docs/deploy.md)
