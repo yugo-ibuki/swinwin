@@ -74,12 +74,6 @@ struct WindowAccess {
 
     static func resolveFocus(id: CGWindowID, pid: pid_t) -> FocusTarget? {
         guard AXIsProcessTrusted() else { return nil }
-        let rows = windowRows().filter { (row: [String: Any]) in
-            (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
-            (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
-        }
-        guard let live = rows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }) else { return nil }
-
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
         guard let axWindows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
@@ -94,7 +88,15 @@ struct WindowAccess {
             }
         }
 
-        guard !unidentified.isEmpty, let liveBounds = bounds(of: live) else { return nil }
+        // ID matches are checked for visibility at focus time. Only the geometry fallback
+        // needs an additional inventory during resolution to rule out ambiguous siblings.
+        guard !unidentified.isEmpty else { return nil }
+        let rows = windowRows().filter { (row: [String: Any]) in
+            (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
+            (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+        }
+        guard let live = rows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }),
+              let liveBounds = bounds(of: live) else { return nil }
         let liveTitle = live[kCGWindowName as String] as? String ?? ""
         let siblings = rows.compactMap { row -> (bounds: CGRect, title: String)? in
             guard let bounds = bounds(of: row) else { return nil }
