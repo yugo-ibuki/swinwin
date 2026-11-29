@@ -79,6 +79,7 @@ final class Switcher {
     private let spacesQueue = DispatchQueue(label: "swinwin.spaces", qos: .userInitiated)
     private let spaceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "spaces")
     private let performanceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "performance")
+    private let inputLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "input")
     private var spaceTransitions = SpaceTransitionHistory<UInt64>()
     private var pendingFocus: UUID?
     private var movingBetweenSpaces = false
@@ -88,7 +89,7 @@ final class Switcher {
     func refresh() {
         let previouslyRecording = settings.screenRecording
         settings.refreshPermissions()
-        if previouslyRecording && !settings.screenRecording { finish(commit: false, fade: false) }
+        if previouslyRecording && !settings.screenRecording { finish(commit: false, reason: "screen recording revoked", fade: false) }
         guard settings.accessibility else { stop(); return }
         if let tap, CFMachPortIsValid(tap) {
             if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
@@ -115,7 +116,7 @@ final class Switcher {
     }
 
     func stop() {
-        cancel()
+        cancel(reason: "switcher stopped")
         overlay.configurePreviews(includeOtherSpaces: nil)
         swallowedKeys.removeAll()
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -125,24 +126,27 @@ final class Switcher {
         settings.setKeyboardActive(false)
     }
 
-    func cancel(preserveDisplayAnchor: Bool = false) {
+    func cancel(reason: String, preserveDisplayAnchor: Bool = false) {
         if !preserveDisplayAnchor {
             displayAnchor = nil
             pendingWindowClick = nil
         }
+        if pendingFocus != nil { inputLog.info("Pending focus canceled: \(reason, privacy: .public)") }
         pendingFocus = nil
         movingBetweenSpaces = false
-        finish(commit: false, fade: false)
+        finish(commit: false, reason: reason, fade: false)
     }
 
     func activeSpaceChanged() {
         // A Space change initiated by an accepted selection should not cancel its final focus step.
-        if !movingBetweenSpaces { cancel(preserveDisplayAnchor: true) }
+        if !movingBetweenSpaces { cancel(reason: "active Space changed", preserveDisplayAnchor: true) }
     }
 
     private func handle(_ type: CGEventType, event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            cancel()
+            let reason = type == .tapDisabledByTimeout ? "event tap timeout" : "event tap disabled by user input"
+            inputLog.notice("Recovering keyboard input: \(reason, privacy: .public)")
+            cancel(reason: reason)
             swallowedKeys.removeAll()
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
@@ -156,16 +160,23 @@ final class Switcher {
             return false
         }
         if type == .flagsChanged {
-            if let session, !event.flags.contains(session.modifier) { finish(commit: true) }
+            if let session, !event.flags.contains(session.modifier) { finish(commit: true, reason: "modifier release") }
             return false
         }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
-        if type == .keyUp { return swallowedKeys.remove(key) != nil }
+        if type == .keyUp {
+            let wasSwallowed = swallowedKeys.remove(key) != nil
+            // If the modifier event was missed, an intercepted Tab release can still confirm it is up.
+            if wasSwallowed, key == Int64(kVK_Tab), let session, !event.flags.contains(session.modifier) {
+                finish(commit: true, reason: "modifier already up on Tab release")
+            }
+            return wasSwallowed
+        }
         guard type == .keyDown else { return false }
         let repeating = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         if !repeating { swallowedKeys.remove(key) }
         // Recover if macOS did not deliver the release event (for example after a system modal).
-        if let session, !event.flags.contains(session.modifier) { cancel() }
+        if let session, !event.flags.contains(session.modifier) { cancel(reason: "modifier release was missed") }
         let direction = settings.preferences.reverseWithShift && event.flags.contains(.maskShift) ? -1 : 1
         if let session {
             switch Int(key) {
@@ -179,7 +190,7 @@ final class Switcher {
             case kVK_ANSI_W:
                 // Only consume W during the switcher; Command-W works normally everywhere else.
                 if !repeating { toggleOverview(session) }
-            case kVK_Escape: finish(commit: false)
+            case kVK_Escape: finish(commit: false, reason: "Escape")
             default: return false
             }
         } else {
@@ -188,7 +199,12 @@ final class Switcher {
             let modifiers = event.flags.intersection([.maskCommand, .maskAlternate, .maskControl])
             let all = modifiers == .maskCommand && settings.preferences.allWindows
             let current = modifiers == .maskAlternate && settings.preferences.currentApp
-            guard all || current, begin(modifier: modifiers, currentAppOnly: current, direction: direction) else { return false }
+            guard all || current else { return false }
+            inputLog.info("Switch shortcut received; current app only=\(current)")
+            guard begin(modifier: modifiers, currentAppOnly: current, direction: direction) else {
+                inputLog.info("Switch shortcut passed through: no eligible initial page")
+                return false
+            }
         }
         swallowedKeys.insert(key)
         return true
@@ -247,7 +263,7 @@ final class Switcher {
         }
         model.onClick = { [weak self, weak newSession] id in
             guard let self, let newSession, self.session === newSession else { return }
-            self.finish(commit: true, chosen: id)
+            self.finish(commit: true, reason: "candidate click", chosen: id)
         }
         pendingFocus = nil
         movingBetweenSpaces = false
@@ -401,18 +417,29 @@ final class Switcher {
         session.model.selected = session.pager.selected
     }
 
-    private func finish(commit: Bool, chosen: CGWindowID? = nil, fade: Bool = true) {
+    private func finish(commit: Bool, reason: String, chosen: CGWindowID? = nil, fade: Bool = true) {
         guard let session else { return }
         self.session = nil
         showTask?.cancel()
         showTask = nil
         session.model.stop()
         overlay.hide(fade: fade && settings.preferences.fadeOut)
+        guard commit else {
+            inputLog.info("Switch canceled: \(reason, privacy: .public)")
+            return
+        }
         // Never commit a window on the current page if the requested page didn't load in time.
-        guard commit, !session.loadingSpaces || session.queuedNavigation.isEmpty || chosen != nil,
-              let id = chosen ?? session.pager.selected,
+        guard !session.loadingSpaces || session.queuedNavigation.isEmpty || chosen != nil else {
+            inputLog.info("Switch not committed: requested page still loading")
+            return
+        }
+        guard let id = chosen ?? session.pager.selected,
               let origin = session.pager.pageContaining(id),
-              let window = session.model.windows.first(where: { $0.id == id }) else { return }
+              let window = session.model.windows.first(where: { $0.id == id }) else {
+            inputLog.info("Switch not committed: no selected candidate")
+            return
+        }
+        inputLog.info("Switch committed to window \(id) (pid \(window.pid)): \(reason, privacy: .public)")
         let ticket = UUID()
         pendingFocus = ticket
         if case let .offSpace(space, displayID) = origin {

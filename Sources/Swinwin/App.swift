@@ -102,7 +102,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func refreshPermissions() { switcher.refresh() }
-    @objc private func displaysChanged() { switcher.cancel() }
+    @objc private func displaysChanged() { switcher.cancel(reason: "display configuration changed") }
     @objc private func activeSpaceChanged() { switcher.activeSpaceChanged() }
 }
 
