@@ -60,6 +60,31 @@ final class SwitcherCoreTests: XCTestCase {
         XCTAssertEqual(order.sort([5, 3, 4, 1], id: { $0 }), [4, 1, 3, 5])
     }
 
+    func testNewForegroundWindowSupersedesConfirmedWindowWithoutPromotingBackgroundWindows() {
+        var order = StableWindowOrder<Int>()
+        XCTAssertEqual(order.sort([1, 2, 3], id: { $0 }), [1, 2, 3])
+        order.promote(2)
+
+        let front = order.reconcileFront(observed: 4, confirmed: 2, clicked: nil, id: { $0 })
+        let candidates = order.sort([4, 3, 5, 2, 1], id: { $0 })
+        XCTAssertEqual(front, 4)
+        XCTAssertEqual(candidates, [4, 2, 1, 3, 5])
+        XCTAssertEqual(Selection(candidates: candidates, current: front)?.selected, 2)
+    }
+
+    func testReconciliationPreservesConfirmedWindowAgainstKnownSiblingButPrefersClick() {
+        var order = StableWindowOrder<Int>()
+        _ = order.sort([1, 2, 3], id: { $0 })
+        order.promote(2)
+
+        XCTAssertEqual(order.reconcileFront(observed: 3, confirmed: 2, clicked: nil, id: { $0 }), 2)
+        XCTAssertEqual(order.sort([3, 2, 1], id: { $0 }), [2, 1, 3])
+        XCTAssertEqual(order.reconcileFront(observed: 4, confirmed: 2, clicked: 3, id: { $0 }), 3)
+        XCTAssertEqual(order.sort([4, 3, 2, 1], id: { $0 }), [3, 2, 1, 4])
+        XCTAssertEqual(order.reconcileFront(observed: 1, confirmed: nil, clicked: nil, id: { $0 }), 1)
+        XCTAssertEqual(order.sort([2, 1, 3, 4], id: { $0 }), [1, 3, 2, 4])
+    }
+
     func testDisplayScopeAndOverlayDestinationAreIndependent() {
         struct Window { let id: Int; let pid: Int; let display: Int }
         let windows = [Window(id: 1, pid: 100, display: 10), Window(id: 2, pid: 100, display: 20),

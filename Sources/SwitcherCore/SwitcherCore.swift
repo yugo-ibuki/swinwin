@@ -62,6 +62,16 @@ public struct StableWindowOrder<ID: Hashable> {
         rank[id] = frontRank
     }
 
+    public mutating func reconcileFront<Window>(observed: Window?, confirmed: Window?, clicked: Window?,
+                                                 id: (Window) -> ID) -> Window? {
+        // A new topmost window of the active app can supersede the last confirmed window,
+        // but a known sibling may appear above it merely because of app-wide z-order.
+        let newFront = observed.flatMap { rank[id($0)] == nil ? $0 : nil }
+        let front = clicked ?? newFront ?? confirmed ?? observed
+        if let front { promote(id(front)) }
+        return front
+    }
+
     public mutating func sort<Window>(_ windows: [Window], id: (Window) -> ID) -> [Window] {
         let entries = windows.map { window -> (id: ID, rank: Int, window: Window) in
             let key = id(window)

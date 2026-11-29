@@ -202,23 +202,22 @@ final class Switcher {
         if currentAppOnly && (frontPID == nil || frontPID == ProcessInfo.processInfo.processIdentifier) { return false }
         let displays = NSScreen.screens.map { Display(screen: $0) }
         let visibleWindows = WindowAccess.windows(displays: displays)
+        let identity: (WindowInfo) -> WindowIdentity = { WindowIdentity(pid: $0.pid, id: $0.id) }
         // The selected window can be key even when a sibling on another display is above it in the global z-order.
         let focusedBySwitcher = displayAnchor.flatMap { anchor in
-            visibleWindows.first { $0.pid == frontPID && WindowIdentity(pid: $0.pid, id: $0.id) == anchor.window }
+            visibleWindows.first { $0.pid == frontPID && identity($0) == anchor.window }
         }
-        if focusedBySwitcher == nil { displayAnchor = nil }
         let clicked = pendingWindowClick.flatMap { point in
             frontPID.flatMap { pid in
                 windowAfterClick(at: point, among: visibleWindows, frontApp: pid, appOf: \.pid, boundsOf: \.bounds)
             }
         }
         pendingWindowClick = nil
-        if let clicked {
-            windowOrder.promote(WindowIdentity(pid: clicked.pid, id: clicked.id))
-            performanceLog.info("Mouse click promoted window \(clicked.id) (pid \(clicked.pid))")
-        }
-        let front = clicked ?? focusedBySwitcher ?? visibleWindows.first { $0.pid == frontPID }
-        let windows = windowOrder.sort(visibleWindows) { WindowIdentity(pid: $0.pid, id: $0.id) }
+        let observed = visibleWindows.first { $0.pid == frontPID }
+        let front = windowOrder.reconcileFront(observed: observed, confirmed: focusedBySwitcher, clicked: clicked, id: identity)
+        if front.map(identity) != displayAnchor?.window { displayAnchor = nil }
+        if let clicked { performanceLog.info("Mouse click promoted window \(clicked.id) (pid \(clicked.pid))") }
+        let windows = windowOrder.sort(visibleWindows, id: identity)
         let location = NSEvent.mouseLocation
         let pointer = displays.first { $0.screen.frame.contains(location) }?.id
         let primary = displays.first { $0.id == CGMainDisplayID() }?.id ?? displays.first?.id
