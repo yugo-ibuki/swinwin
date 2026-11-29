@@ -23,6 +23,7 @@ struct SpaceAccess {
     private typealias CopyWindows = @convention(c) (UInt32, Int, CFArray, Int, UnsafeMutablePointer<Int>, UnsafeMutablePointer<Int>) -> Unmanaged<CFArray>?
     private typealias ProcessNumber = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
     private typealias FrontWindow = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> CGError
+    private typealias PostEventRecord = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> CGError
 
     private struct API {
         let connection: Connection
@@ -30,6 +31,7 @@ struct SpaceAccess {
         let copyWindows: CopyWindows
         let processNumber: ProcessNumber
         let frontWindow: FrontWindow
+        let postEventRecord: PostEventRecord?
     }
 
     private static let logger = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "spaces")
@@ -45,7 +47,8 @@ struct SpaceAccess {
                    copyDisplays: unsafeBitCast(copyDisplays, to: CopyDisplays.self),
                    copyWindows: unsafeBitCast(copyWindows, to: CopyWindows.self),
                    processNumber: unsafeBitCast(processNumber, to: ProcessNumber.self),
-                   frontWindow: unsafeBitCast(frontWindow, to: FrontWindow.self))
+                   frontWindow: unsafeBitCast(frontWindow, to: FrontWindow.self),
+                   postEventRecord: dlsym(sky, "SLPSPostEventRecordTo").map { unsafeBitCast($0, to: PostEventRecord.self) })
     }()
 
     static var isAvailable: Bool { api != nil }
@@ -94,16 +97,39 @@ struct SpaceAccess {
     @MainActor
     static func requestVisibleFocus(_ window: WindowInfo) -> Bool {
         guard let api, !window.owner.isTerminated, WindowAccess.isLive(window, onScreenOnly: true) else { return false }
-        return frontWindow(window, api: api, route: "Visible window")
+        return frontWindow(window, api: api, route: "Visible window", makeKey: true)
     }
 
-    private static func frontWindow(_ window: WindowInfo, api: API, route: String) -> Bool {
+    private static func frontWindow(_ window: WindowInfo, api: API, route: String, makeKey: Bool = false) -> Bool {
         var number = ProcessSerialNumber()
         guard api.processNumber(window.pid, &number) == 0 else { return false }
         // Request foregrounding for this window ID, not all of the application's windows.
         let result = api.frontWindow(&number, window.id, 0x200)
         logger.info("\(route, privacy: .public) foreground request returned \(result.rawValue)")
-        return result == .success
+        guard result == .success else { return false }
+        if makeKey, let post = api.postEventRecord { requestKeyWindow(window.id, process: &number, post: post) }
+        return true
+    }
+
+    /// Foregrounding by ID does not necessarily make the window key. Send a balanced pair
+    /// directly to the selected process/window, outside its content and without moving the pointer.
+    /// Record layout: https://github.com/lwouis/alt-tab-macos/blob/master/src/macos/api-wrappers/WindowFocusEventSpecs.md
+    private static func requestKeyWindow(_ id: CGWindowID, process: inout ProcessSerialNumber, post: PostEventRecord) {
+        var record = [UInt8](repeating: 0, count: 256)
+        record.withUnsafeMutableBytes { bytes in
+            bytes[4] = 248 // Declared length; the backing buffer includes read padding.
+            bytes[58] = 16
+            let outside = CGPoint(x: 300_000, y: 300_000)
+            bytes.storeBytes(of: outside, toByteOffset: 16, as: CGPoint.self)
+            bytes.storeBytes(of: outside, toByteOffset: 32, as: CGPoint.self)
+            bytes.storeBytes(of: id, toByteOffset: 60, as: CGWindowID.self)
+            let payload = bytes.bindMemory(to: UInt8.self).baseAddress!
+            bytes[8] = 1
+            let down = post(&process, payload)
+            bytes[8] = 2
+            let up = post(&process, payload)
+            logger.info("Key-window request for \(id): down=\(down.rawValue) up=\(up.rawValue)")
+        }
     }
 
     static func isCurrent(_ space: UInt64) -> Bool {
