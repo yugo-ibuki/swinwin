@@ -553,17 +553,20 @@ final class Switcher {
     }
 
     private func resolveAndFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
-        let identity = WindowIdentity(pid: window.pid, id: window.id)
-        guard preferWindowID.contains(identity) else {
-            resolveAndFocusUsingAX(window, from: sourceDisplay, ticket: ticket)
-            return
-        }
         // Even the short WindowServer path must not run inside the keyboard event tap.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.pendingFocus == ticket else { return }
+            let identity = WindowIdentity(pid: window.pid, id: window.id)
+            let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
+            guard sameApp || self.preferWindowID.contains(identity) else {
+                self.resolveAndFocusUsingAX(window, from: sourceDisplay, ticket: ticket)
+                return
+            }
+            // AXRaise can reorder two siblings without making the selected sibling key.
+            let route = sameApp ? "Same-app" : "Cached"
             let clock = ContinuousClock(), started = clock.now
             let requested = WindowAccess.requestFocusByID(window)
-            self.performanceLog.info("Cached window ID focus (window \(window.id), pid \(window.pid)): request=\(started.duration(to: clock.now), privacy: .public); accepted=\(requested)")
+            self.performanceLog.info("\(route, privacy: .public) window ID focus (window \(window.id), pid \(window.pid)): request=\(started.duration(to: clock.now), privacy: .public); accepted=\(requested)")
             if requested {
                 self.completeFocus(window, from: sourceDisplay, requested: true)
             } else {
