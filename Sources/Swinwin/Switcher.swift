@@ -137,6 +137,14 @@ final class Switcher {
         finish(commit: false, reason: reason, fade: false)
     }
 
+    func displaysChanged() {
+        cancel(reason: "display configuration changed")
+        // A route learned with an external display attached may no longer select the same Space.
+        preferWindowID.removeAll()
+        spaceTransitions = SpaceTransitionHistory()
+        spaceLog.info("Display configuration changed; cleared learned focus and Space routes")
+    }
+
     func activeSpaceChanged() {
         // A Space change initiated by an accepted selection should not cancel its final focus step.
         if !movingBetweenSpaces { cancel(reason: "active Space changed", preserveDisplayAnchor: true) }
@@ -443,6 +451,7 @@ final class Switcher {
         let ticket = UUID()
         pendingFocus = ticket
         if case let .offSpace(space, displayID) = origin {
+            spaceLog.info("Selection routes window \(id) to Space \(space) on display \(displayID)")
             focusAcrossSpaces(window, space: space, displayID: displayID, from: session.baseDisplay, ticket: ticket)
         } else {
             resolveAndFocus(window, from: session.baseDisplay, ticket: ticket)
