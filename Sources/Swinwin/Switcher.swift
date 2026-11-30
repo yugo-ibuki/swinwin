@@ -652,6 +652,63 @@ final class Switcher {
         }
     }
 
+    /// Opt-in integration smoke test for the real selection/focus pipeline, not the event tap.
+    func smokeTestSameApp(bundleIdentifier: String) async -> String {
+        guard AXIsProcessTrusted() else { return "SKIP: swinwin does not have Accessibility permission" }
+        guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first else {
+            return "SKIP: \(bundleIdentifier) is not running"
+        }
+        let pid = owner.processIdentifier
+        if !owner.isActive { _ = owner.activate() }
+        for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            return "SKIP: \(bundleIdentifier) could not be activated"
+        }
+
+        func readFocusedID() async -> CGWindowID? {
+            await withCheckedContinuation { continuation in
+                focusVerificationQueue.async {
+                    continuation.resume(returning: WindowAccess.focusedWindowID(pid: pid))
+                }
+            }
+        }
+
+        guard let initial = await readFocusedID() else { return "FAIL: cannot read the initial focused window" }
+        var current = initial
+        var route = [initial]
+        for step in 1...2 {
+            guard session == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                return "FAIL: another interaction interrupted step \(step)"
+            }
+            guard begin(modifier: .maskAlternate, currentAppOnly: true, direction: 1), let session else {
+                return "FAIL: unable to start selection at step \(step)"
+            }
+            let candidates = session.model.windows.map(\.id)
+            guard candidates.count == 2, candidates.contains(current), let selected = session.pager.selected else {
+                cancel(reason: "smoke test precondition")
+                return "SKIP: expected exactly two selectable windows on this desktop, including focused ID \(current); found \(candidates)"
+            }
+            guard selected != current else {
+                cancel(reason: "smoke test picked current window")
+                return "FAIL: step \(step) picked the already focused window \(current)"
+            }
+            finish(commit: true, reason: "same-app smoke test")
+            for _ in 0..<30 where pendingFocus != nil || focusVerification != nil {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            let actual = await readFocusedID()
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, actual == selected else {
+                return "FAIL: step \(step) selected \(selected), but focused window is \(actual.map(String.init) ?? "unknown")"
+            }
+            current = selected
+            route.append(current)
+        }
+        guard current == initial else { return "FAIL: did not return to starting window; route \(route)" }
+        return "PASS: \(bundleIdentifier) focus verified at each step: \(route)"
+    }
+
     private func raiseForFocusVerification(_ window: WindowInfo) async {
         let id = window.id, pid = window.pid
         let resolved = await withCheckedContinuation { continuation in

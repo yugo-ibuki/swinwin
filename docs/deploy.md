@@ -14,7 +14,16 @@ swinwin のメンテナー向け手順です。利用者向けのインストー
    git status --short --branch
    ```
 
-3. GUI の動作は別途確認します。必要なら `./scripts/build-app.sh --install` で `/Applications/swinwin.app` を置き換え、実際に動いているバージョンを確認します。変更に関係する操作を試し、確認済みと未確認を [CHECKLIST.md](../CHECKLIST.md) で区別します。
+3. GUI の動作は別途確認します。`./scripts/build-app.sh --install` で `/Applications/swinwin.app` を置き換え、実際に動いているバージョンを確認します。変更に関係する操作を試し、確認済みと未確認を [CHECKLIST.md](../CHECKLIST.md) で区別します。
+
+   同じアプリ内の切り替えは、対象アプリの通常ウィンドウを現在のデスクトップに2枚だけ開いてから、次のコマンドで確認できます。swinwin が再起動し、フォーカスが **A → B → A** と移ることを実際に照合します。実行中はマウスやキーボードを操作しないでください。
+
+   ```sh
+   ./scripts/smoke-test-same-app.sh                   # ChatGPT
+   ./scripts/smoke-test-same-app.sh com.google.Chrome # Chrome
+   ```
+
+   `PASS` のみ成功です。`SKIP`（終了コード2）は、swinwin のアクセシビリティ許可や対象ウィンドウなどの前提が揃っていません。`FAIL` は切り替え・確認に失敗しています。このテストはインストール済みアプリの選択・フォーカス処理を通しますが、物理キーの `⌥ Tab` が届くかどうかは別途手動で確認してください。
 
 ## 2. タグを push して Latest として公開する
 

@@ -57,6 +57,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged),
                                                            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        let args = CommandLine.arguments
+        if let index = args.firstIndex(of: "--smoke-test-same-app"), args.count == index + 3 {
+            let bundle = args[index + 1]
+            let resultURL = URL(fileURLWithPath: args[index + 2])
+            Task { [weak self] in
+                guard let self else { return }
+                let result = await self.switcher.smokeTestSameApp(bundleIdentifier: bundle)
+                try? result.write(to: resultURL, atomically: true, encoding: .utf8)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
