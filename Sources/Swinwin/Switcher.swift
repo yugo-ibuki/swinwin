@@ -573,7 +573,7 @@ final class Switcher {
             let requested = WindowAccess.requestFocusByID(window)
             self.performanceLog.info("\(route, privacy: .public) window ID focus (window \(window.id), pid \(window.pid)): request=\(started.duration(to: clock.now), privacy: .public); accepted=\(requested)")
             if requested {
-                self.completeFocus(window, from: sourceDisplay, requested: true)
+                self.completeFocus(window, from: sourceDisplay, requested: true, repairWithAXRaise: sameApp)
             } else {
                 self.preferWindowID.remove(identity)
                 self.resolveAndFocusUsingAX(window, from: sourceDisplay, ticket: ticket)
@@ -609,7 +609,8 @@ final class Switcher {
         focusVerification = nil
     }
 
-    private func completeFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, requested: Bool) {
+    private func completeFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, requested: Bool,
+                               repairWithAXRaise: Bool = false) {
         pendingFocus = nil
         movingBetweenSpaces = false
         guard requested else { return }
@@ -618,7 +619,8 @@ final class Switcher {
         // An accepted request is not proof that the selected window is key. Read at most
         // twice, off the event tap and off the queue that handles new focus requests.
         focusVerification = Task { [weak self] in
-            for delay in [30, 60] {
+            var lastFocused: CGWindowID?
+            for (attempt, delay) in [30, 60].enumerated() {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
@@ -628,7 +630,14 @@ final class Switcher {
                     }
                 }
                 guard !Task.isCancelled else { return }
-                guard focused == id, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
+                lastFocused = focused
+                if focused != id {
+                    if repairWithAXRaise && attempt == 0 {
+                        await self.raiseForFocusVerification(window)
+                    }
+                    continue
+                }
                 let identity = WindowIdentity(pid: pid, id: id)
                 self.windowOrder.promote(identity)
                 let previous = sourceDisplay == destination ? self.displayAnchor?.previousDisplay : sourceDisplay
@@ -639,7 +648,24 @@ final class Switcher {
             }
             guard !Task.isCancelled else { return }
             self?.focusVerification = nil
-            self?.performanceLog.info("Keyboard focus not confirmed (window \(id), pid \(pid))")
+            self?.performanceLog.info("Keyboard focus not confirmed (window \(id), pid \(pid)); last AX ID=\(lastFocused.map(String.init) ?? "unknown", privacy: .public)")
         }
+    }
+
+    private func raiseForFocusVerification(_ window: WindowInfo) async {
+        let id = window.id, pid = window.pid
+        let resolved = await withCheckedContinuation { continuation in
+            focusVerificationQueue.async {
+                continuation.resume(returning: WindowAccess.resolveFocus(id: id, pid: pid, allowGeometryFallback: false))
+            }
+        }
+        // The verification task owns the repair. A newer switch or click cancels it
+        // while AX resolution is in flight; never send the old raise in that case.
+        guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        guard let resolved else {
+            performanceLog.info("Same-app AXRaise repair skipped (window \(id), pid \(pid)): exact AX window unavailable")
+            return
+        }
+        WindowAccess.raiseExactVisibleWindow(window, resolved: resolved)
     }
 }

@@ -84,7 +84,7 @@ struct WindowAccess {
         return getWindowID(window, &id) == .success && id != kCGNullWindowID ? id : nil
     }
 
-    static func resolveFocus(id: CGWindowID, pid: pid_t) -> FocusTarget? {
+    static func resolveFocus(id: CGWindowID, pid: pid_t, allowGeometryFallback: Bool = true) -> FocusTarget? {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
@@ -102,7 +102,7 @@ struct WindowAccess {
 
         // ID matches are checked for visibility at focus time. Only the geometry fallback
         // needs an additional inventory during resolution to rule out ambiguous siblings.
-        guard !unidentified.isEmpty else { return nil }
+        guard allowGeometryFallback, !unidentified.isEmpty else { return nil }
         let rows = windowRows().filter { (row: [String: Any]) in
             (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
             (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
@@ -128,6 +128,15 @@ struct WindowAccess {
         guard let index = matchingWindowIndex(bounds: liveBounds, title: liveTitle,
                                               candidates: windows.map { (bounds: $0.1, title: $0.2) }) else { return nil }
         return FocusTarget(app: app, window: windows[index].0, fingerprint: (liveBounds, liveTitle))
+    }
+
+    @MainActor
+    static func raiseExactVisibleWindow(_ target: WindowInfo, resolved: FocusTarget) {
+        // Never repair via a geometry/title guess or activate the app as a whole.
+        guard resolved.fingerprint == nil, !target.owner.isTerminated, isLive(target, onScreenOnly: true) else { return }
+        AXUIElementSetMessagingTimeout(resolved.window, 0.05)
+        let result = AXUIElementPerformAction(resolved.window, kAXRaiseAction as CFString)
+        logger.info("Same-app AXRaise repair (window \(target.id), pid \(target.pid)): result=\(result.rawValue)")
     }
 
     enum FocusRequestResult: Equatable {
