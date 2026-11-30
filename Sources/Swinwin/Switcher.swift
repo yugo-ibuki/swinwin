@@ -139,10 +139,14 @@ final class Switcher {
 
     func displaysChanged() {
         cancel(reason: "display configuration changed")
-        // A route learned with an external display attached may no longer select the same Space.
+        // Windows and Spaces can move even when their IDs stay the same. Start the next
+        // switch from a fresh inventory rather than reusing the previous layout's state.
+        windowOrder = StableWindowOrder()
         preferWindowID.removeAll()
         spaceTransitions = SpaceTransitionHistory()
-        spaceLog.info("Display configuration changed; cleared learned focus and Space routes")
+        overlay.resetForDisplayChange()
+        // Keep swallowed key-downs paired with their key-ups; the event tap stays installed.
+        spaceLog.info("Display configuration changed; reset order, focus routes, and previews")
     }
 
     func activeSpaceChanged() {

@@ -432,10 +432,19 @@ private final class OverlayBackdrop: NSVisualEffectView {
 final class Overlay {
     private var panel: NSPanel?
     private var reusablePanel: NSPanel?
+    private var fadingPanels: [ObjectIdentifier: NSPanel] = [:]
     private let previewCache = PreviewCache()
 
     func configurePreviews(includeOtherSpaces: Bool?) {
         previewCache.configure(includeOtherSpaces: includeOtherSpaces)
+    }
+
+    func resetForDisplayChange() {
+        // The caller has already canceled the session, but a completed session may still be fading.
+        for panel in fadingPanels.values { discard(panel) }
+        fadingPanels.removeAll()
+        reusablePanel = nil
+        previewCache.configure(includeOtherSpaces: nil)
     }
 
     private func makePanel(frame: CGRect) -> NSPanel {
@@ -495,12 +504,18 @@ final class Overlay {
         self.panel = nil
         panel.ignoresMouseEvents = true
         if fade {
+            let id = ObjectIdentifier(panel)
+            fadingPanels[id] = panel
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.14
                 panel.animator().alphaValue = 0
             } completionHandler: { [weak self] in
                 Task { @MainActor in
-                    if let self { self.recycle(panel) } else { panel.orderOut(nil) }
+                    if let self {
+                        if let fading = self.fadingPanels.removeValue(forKey: id) { self.recycle(fading) }
+                    } else {
+                        panel.orderOut(nil)
+                    }
                 }
             }
         } else {
@@ -509,8 +524,12 @@ final class Overlay {
     }
 
     private func recycle(_ panel: NSPanel) {
+        discard(panel)
+        if reusablePanel == nil { reusablePanel = panel }
+    }
+
+    private func discard(_ panel: NSPanel) {
         panel.orderOut(nil)
         panel.contentView = nil // Do not retain the previous session or its previews.
-        if reusablePanel == nil { reusablePanel = panel }
     }
 }
