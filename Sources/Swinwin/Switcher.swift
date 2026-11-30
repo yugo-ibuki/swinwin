@@ -77,6 +77,8 @@ final class Switcher {
     private var swallowedKeys = Set<Int64>()
     private let focusQueue = DispatchQueue(label: "swinwin.resolve-focus", qos: .userInitiated)
     private let spacesQueue = DispatchQueue(label: "swinwin.spaces", qos: .userInitiated)
+    private let focusVerificationQueue = DispatchQueue(label: "swinwin.verify-focus", qos: .userInitiated)
+    private var focusVerification: Task<Void, Never>?
     private let spaceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "spaces")
     private let performanceLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "performance")
     private let inputLog = Logger(subsystem: "com.yugo-ibuki.swinwin", category: "input")
@@ -127,6 +129,7 @@ final class Switcher {
     }
 
     func cancel(reason: String, preserveDisplayAnchor: Bool = false) {
+        invalidateFocusVerification()
         if !preserveDisplayAnchor {
             displayAnchor = nil
             pendingWindowClick = nil
@@ -166,6 +169,7 @@ final class Switcher {
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
             // Record the Quartz point now, but inspect the window list only after the click was delivered.
             if session == nil {
+                invalidateFocusVerification()
                 displayAnchor = nil
                 pendingWindowClick = type == .leftMouseDown ? event.location : nil
             }
@@ -223,6 +227,7 @@ final class Switcher {
     }
 
     private func begin(modifier: CGEventFlags, currentAppOnly: Bool, direction: Int) -> Bool {
+        invalidateFocusVerification()
         let clock = ContinuousClock()
         let started = clock.now
         let preferences = settings.preferences
@@ -599,13 +604,42 @@ final class Switcher {
         }
     }
 
+    private func invalidateFocusVerification() {
+        focusVerification?.cancel()
+        focusVerification = nil
+    }
+
     private func completeFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, requested: Bool) {
         pendingFocus = nil
         movingBetweenSpaces = false
         guard requested else { return }
-        let identity = WindowIdentity(pid: window.pid, id: window.id)
-        windowOrder.promote(identity)
-        let previous = sourceDisplay == window.displayID ? displayAnchor?.previousDisplay : sourceDisplay
-        displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
+        invalidateFocusVerification()
+        let pid = window.pid, id = window.id, destination = window.displayID
+        // An accepted request is not proof that the selected window is key. Read at most
+        // twice, off the event tap and off the queue that handles new focus requests.
+        focusVerification = Task { [weak self] in
+            for delay in [30, 60] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
+                let focused: CGWindowID? = await withCheckedContinuation { continuation in
+                    self.focusVerificationQueue.async {
+                        continuation.resume(returning: WindowAccess.focusedWindowID(pid: pid))
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                guard focused == id, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
+                let identity = WindowIdentity(pid: pid, id: id)
+                self.windowOrder.promote(identity)
+                let previous = sourceDisplay == destination ? self.displayAnchor?.previousDisplay : sourceDisplay
+                self.displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
+                self.focusVerification = nil
+                self.performanceLog.info("Confirmed keyboard focus (window \(id), pid \(pid))")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.focusVerification = nil
+            self?.performanceLog.info("Keyboard focus not confirmed (window \(id), pid \(pid))")
+        }
     }
 }

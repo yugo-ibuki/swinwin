@@ -72,6 +72,18 @@ struct WindowAccess {
         }
     }
 
+    static func focusedWindowID(pid: pid_t) -> CGWindowID? {
+        guard AXIsProcessTrusted(), let getWindowID else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.10)
+        guard let focused = attribute(app, kAXFocusedWindowAttribute),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let window = focused as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.10)
+        var id = kCGNullWindowID
+        return getWindowID(window, &id) == .success && id != kCGNullWindowID ? id : nil
+    }
+
     static func resolveFocus(id: CGWindowID, pid: pid_t) -> FocusTarget? {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
