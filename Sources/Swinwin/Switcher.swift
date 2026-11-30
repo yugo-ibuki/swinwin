@@ -619,36 +619,36 @@ final class Switcher {
         // An accepted request is not proof that the selected window is key. Read at most
         // twice, off the event tap and off the queue that handles new focus requests.
         focusVerification = Task { [weak self] in
-            var lastFocused: CGWindowID?
-            for (attempt, delay) in [30, 60].enumerated() {
+            var verification = FocusVerification(selected: id, canRepair: repairWithAXRaise)
+            for delay in [30, 60] {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
-                let focused: CGWindowID? = await withCheckedContinuation { continuation in
-                    self.focusVerificationQueue.async {
-                        continuation.resume(returning: WindowAccess.focusedWindowID(pid: pid))
+                var focused: CGWindowID?
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                    focused = await withCheckedContinuation { continuation in
+                        self.focusVerificationQueue.async {
+                            continuation.resume(returning: WindowAccess.focusedWindowID(pid: pid))
+                        }
                     }
                 }
-                guard !Task.isCancelled else { return }
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
-                lastFocused = focused
-                if focused != id {
-                    if repairWithAXRaise && attempt == 0 {
-                        await self.raiseForFocusVerification(window)
-                    }
-                    continue
+                let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                switch verification.observe(focused, isCurrent: !Task.isCancelled, isAppFrontmost: isFrontmost) {
+                case .discard: return
+                case .retry: continue
+                case .repair: await self.raiseForFocusVerification(window)
+                case .unconfirmed:
+                    self.focusVerification = nil
+                    self.performanceLog.info("Keyboard focus not confirmed (window \(id), pid \(pid)); last AX ID=\(focused.map(String.init) ?? "unknown", privacy: .public)")
+                case .confirm:
+                    let identity = WindowIdentity(pid: pid, id: id)
+                    self.windowOrder.promote(identity)
+                    let previous = sourceDisplay == destination ? self.displayAnchor?.previousDisplay : sourceDisplay
+                    self.displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
+                    self.focusVerification = nil
+                    self.performanceLog.info("Confirmed keyboard focus (window \(id), pid \(pid))")
+                    return
                 }
-                let identity = WindowIdentity(pid: pid, id: id)
-                self.windowOrder.promote(identity)
-                let previous = sourceDisplay == destination ? self.displayAnchor?.previousDisplay : sourceDisplay
-                self.displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
-                self.focusVerification = nil
-                self.performanceLog.info("Confirmed keyboard focus (window \(id), pid \(pid))")
-                return
             }
-            guard !Task.isCancelled else { return }
-            self?.focusVerification = nil
-            self?.performanceLog.info("Keyboard focus not confirmed (window \(id), pid \(pid)); last AX ID=\(lastFocused.map(String.init) ?? "unknown", privacy: .public)")
         }
     }
 
