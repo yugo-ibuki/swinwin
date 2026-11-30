@@ -2,6 +2,16 @@ import XCTest
 import SwitcherCore
 
 final class SpacePagerTests: XCTestCase {
+    func testOnlyUnambiguousInactiveDesktopOverridesVisibleRoute() {
+        let desktops: Set = [1, 2, 3, 4]
+        let current: Set = [1, 3] // A current Space on each display.
+        XCTAssertEqual(inactiveDesktopForWindow(in: [2], desktops: desktops, current: current), 2)
+        for membership: Set<Int> in [[], [1], [3], [1, 2], [2, 4], [99]] {
+            XCTAssertNil(inactiveDesktopForWindow(in: membership, desktops: desktops, current: current))
+        }
+        XCTAssertNil(inactiveDesktopForWindow(in: [2], desktops: desktops, current: []))
+    }
+
     func testTabCyclesWithinPageAndArrowsVisitSpaces() {
         var pager = SpacePager<Int?, Int>(currentPage: nil, windows: [1, 2], currentWindow: 1, direction: 1)
         pager.setPages([(3, [30]), (nil, [1, 2]), (4, [40, 41])])

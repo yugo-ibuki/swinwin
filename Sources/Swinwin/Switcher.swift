@@ -453,8 +453,31 @@ final class Switcher {
         if case let .offSpace(space, displayID) = origin {
             spaceLog.info("Selection routes window \(id) to Space \(space) on display \(displayID)")
             focusAcrossSpaces(window, space: space, displayID: displayID, from: session.baseDisplay, ticket: ticket)
+        } else if settings.preferences.otherSpaces && SpaceAccess.isAvailable {
+            resolveSpaceAndFocus(window, from: session.baseDisplay, ticket: ticket)
         } else {
             resolveAndFocus(window, from: session.baseDisplay, ticket: ticket)
+        }
+    }
+
+    private func resolveSpaceAndFocus(_ window: WindowInfo, from sourceDisplay: CGDirectDisplayID?, ticket: UUID) {
+        let id = window.id
+        // Do not wait for the full page inventory, which may still be running on spacesQueue.
+        focusQueue.async { [weak self] in
+            let desktop = SpaceAccess.inactiveDesktop(containing: id)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingFocus == ticket else { return }
+                if let desktop {
+                    let displayID = desktop.display == "Main" ? CGMainDisplayID() : NSScreen.screens.map { Display(screen: $0).id }
+                        .first { SpaceAccess.displayUUID($0) == desktop.display }
+                    if let displayID {
+                        self.spaceLog.info("Corrected visible selection for window \(id) to Space \(desktop.id) on display \(displayID)")
+                        self.focusAcrossSpaces(window, space: desktop.id, displayID: displayID, from: sourceDisplay, ticket: ticket)
+                        return
+                    }
+                }
+                self.resolveAndFocus(window, from: sourceDisplay, ticket: ticket)
+            }
         }
     }
 

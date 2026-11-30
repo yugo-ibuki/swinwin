@@ -21,6 +21,7 @@ struct SpaceAccess {
     private typealias Connection = @convention(c) () -> UInt32
     private typealias CopyDisplays = @convention(c) (UInt32) -> Unmanaged<CFArray>?
     private typealias CopyWindows = @convention(c) (UInt32, Int, CFArray, Int, UnsafeMutablePointer<Int>, UnsafeMutablePointer<Int>) -> Unmanaged<CFArray>?
+    private typealias CopyWindowSpaces = @convention(c) (UInt32, Int, CFArray) -> Unmanaged<CFArray>?
     private typealias ProcessNumber = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
     private typealias FrontWindow = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> CGError
     private typealias PostEventRecord = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> CGError
@@ -29,6 +30,7 @@ struct SpaceAccess {
         let connection: Connection
         let copyDisplays: CopyDisplays
         let copyWindows: CopyWindows
+        let copyWindowSpaces: CopyWindowSpaces?
         let processNumber: ProcessNumber
         let frontWindow: FrontWindow
         let postEventRecord: PostEventRecord?
@@ -46,6 +48,7 @@ struct SpaceAccess {
         return API(connection: unsafeBitCast(connection, to: Connection.self),
                    copyDisplays: unsafeBitCast(copyDisplays, to: CopyDisplays.self),
                    copyWindows: unsafeBitCast(copyWindows, to: CopyWindows.self),
+                   copyWindowSpaces: dlsym(sky, "CGSCopySpacesForWindows").map { unsafeBitCast($0, to: CopyWindowSpaces.self) },
                    processNumber: unsafeBitCast(processNumber, to: ProcessNumber.self),
                    frontWindow: unsafeBitCast(frontWindow, to: FrontWindow.self),
                    postEventRecord: dlsym(sky, "SLPSPostEventRecordTo").map { unsafeBitCast($0, to: PostEventRecord.self) })
@@ -80,6 +83,19 @@ struct SpaceAccess {
             windows[desktop.id] = windowIDs(in: desktop.id, api: api)
         }
         return Snapshot(desktops: desktops, windows: windows)
+    }
+
+    /// The on-screen window list may not reflect Space placement after a display change.
+    /// Ask SkyLight about just the committed ID, not every candidate.
+    static func inactiveDesktop(containing id: CGWindowID) -> Desktop? {
+        guard let api, let copy = api.copyWindowSpaces,
+              let membership = copy(api.connection(), 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [UInt64],
+              !membership.isEmpty else { return nil }
+        let topology = readDesktops()
+        guard let space = inactiveDesktopForWindow(in: Set(membership),
+                                                  desktops: Set(topology.filter { $0.number != nil }.map(\.id)),
+                                                  current: Set(topology.filter(\.current).map(\.id))) else { return nil }
+        return topology.first { $0.id == space }
     }
 
     static func displayUUID(_ displayID: CGDirectDisplayID) -> String? {

@@ -45,6 +45,13 @@ public func nextSpaceStep<ID: Equatable>(from current: ID, toward target: ID, in
     return (order[start + direction], direction)
 }
 
+/// Only override a visible-window route when membership points to one known, inactive desktop.
+public func inactiveDesktopForWindow<ID: Hashable>(in membership: Set<ID>, desktops: Set<ID>, current: Set<ID>) -> ID? {
+    guard !current.isEmpty, membership.count == 1, let id = membership.first,
+          desktops.contains(id), !current.contains(id) else { return nil }
+    return id
+}
+
 /// Remember routes where the normal foreground request did not switch Spaces, but the alternate did.
 public struct SpaceTransitionHistory<Space: Hashable> {
     private struct Route: Hashable { let from: Space; let to: Space }
