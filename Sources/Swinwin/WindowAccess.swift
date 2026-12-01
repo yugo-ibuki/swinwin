@@ -42,24 +42,41 @@ struct WindowAccess {
         return unsafeBitCast(symbol, to: GetWindowID.self)
     }()
 
-    @MainActor
-    static func windows(displays: [Display], offSpaceIDs: Set<CGWindowID>? = nil) -> [WindowInfo] {
-        let screens = displays.map { (id: $0.id, bounds: $0.bounds) }
-        var apps: [pid_t: NSRunningApplication] = [:]
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy != .prohibited {
-            apps[app.processIdentifier] = app
-        }
+    struct WindowRecord: Sendable {
+        let id: CGWindowID
+        let pid: pid_t
+        let bounds: CGRect
+        let title: String
+        let displayID: CGDirectDisplayID
+    }
+
+    static func records(screens: [(id: CGDirectDisplayID, bounds: CGRect)], offSpaceIDs: Set<CGWindowID>? = nil) -> [WindowRecord] {
+        if offSpaceIDs?.isEmpty == true { return [] }
         return windowRows(scope: offSpaceIDs == nil ? .optionOnScreenOnly : .optionAll).compactMap { row in
-            guard let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  pid != ProcessInfo.processInfo.processIdentifier, let app = apps[pid], !app.isHidden,
-                  let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   offSpaceIDs?.contains(id) ?? true,
+                  let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  pid != ProcessInfo.processInfo.processIdentifier,
                   (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   ((row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
                   let bounds = bounds(of: row), bounds.width >= 48, bounds.height >= 36,
                   let displayID = screenContaining(bounds, in: screens) else { return nil }
-            return WindowInfo(id: id, pid: pid, bounds: bounds, title: row[kCGWindowName as String] as? String ?? "",
-                              appName: app.localizedName ?? "Window", displayID: displayID, owner: app)
+            return WindowRecord(id: id, pid: pid, bounds: bounds, title: row[kCGWindowName as String] as? String ?? "", displayID: displayID)
+        }
+    }
+
+    @MainActor
+    static func windows(from records: [WindowRecord]) -> [WindowInfo] {
+        var owners: [pid_t: NSRunningApplication] = [:]
+        for pid in Set(records.map(\.pid)) {
+            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy != .prohibited, !app.isHidden {
+                owners[pid] = app
+            }
+        }
+        return records.compactMap { row in
+            guard let owner = owners[row.pid] else { return nil }
+            return WindowInfo(id: row.id, pid: row.pid, bounds: row.bounds, title: row.title,
+                              appName: owner.localizedName ?? "Window", displayID: row.displayID, owner: owner)
         }
     }
 

@@ -234,7 +234,8 @@ final class Switcher {
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if currentAppOnly && (frontPID == nil || frontPID == ProcessInfo.processInfo.processIdentifier) { return false }
         let displays = NSScreen.screens.map { Display(screen: $0) }
-        let visibleWindows = WindowAccess.windows(displays: displays)
+        let screens = displays.map { (id: $0.id, bounds: $0.bounds) }
+        let visibleWindows = WindowAccess.windows(from: WindowAccess.records(screens: screens))
         let identity: (WindowInfo) -> WindowIdentity = { WindowIdentity(pid: $0.pid, id: $0.id) }
         // The selected window can be key even when a sibling on another display is above it in the global z-order.
         let focusedBySwitcher = displayAnchor.flatMap { anchor in
@@ -288,10 +289,11 @@ final class Switcher {
         if usePages {
             let previousDisplay = displayAnchor?.previousDisplay
             Task { [weak self, weak newSession] in
-                let snapshot = includeSpaces ? await self?.readSpaces() : nil
                 guard let self, let newSession, self.session === newSession else { return }
+                let (snapshot, records) = includeSpaces ? await self.readSpaces(screens: screens, visible: Set(windows.map(\.id))) : (nil, [])
+                guard self.session === newSession else { return }
                 newSession.loadingSpaces = false
-                self.installPages(snapshot, into: newSession, displays: displays, base: base,
+                self.installPages(snapshot, offSpace: WindowAccess.windows(from: records), into: newSession, displays: displays, base: base,
                                   previousDisplay: previousDisplay, application: application, otherScreens: includeDisplays,
                                   otherSpaces: includeSpaces, visible: windows)
             }
@@ -312,13 +314,18 @@ final class Switcher {
         return true
     }
 
-    private func readSpaces() async -> SpaceAccess.Snapshot? {
+    private func readSpaces(screens: [(id: CGDirectDisplayID, bounds: CGRect)], visible: Set<CGWindowID>) async -> (SpaceAccess.Snapshot?, [WindowAccess.WindowRecord]) {
         await withCheckedContinuation { continuation in
-            spacesQueue.async { continuation.resume(returning: SpaceAccess.snapshot()) }
+            spacesQueue.async {
+                let snapshot = SpaceAccess.snapshot()
+                let ids = Set(snapshot?.windows.values.flatMap { $0 } ?? []).subtracting(visible)
+                // The full WindowServer inventory may be slow. Never block the initial panel's deadline on it.
+                continuation.resume(returning: (snapshot, WindowAccess.records(screens: screens, offSpaceIDs: ids)))
+            }
         }
     }
 
-    private func installPages(_ snapshot: SpaceAccess.Snapshot?, into session: Session, displays: [Display],
+    private func installPages(_ snapshot: SpaceAccess.Snapshot?, offSpace: [WindowInfo], into session: Session, displays: [Display],
                               base: CGDirectDisplayID?, previousDisplay: CGDirectDisplayID?, application: pid_t?,
                               otherScreens: Bool, otherSpaces: Bool, visible: [WindowInfo]) {
         let eligibleDisplays = displays.filter { otherScreens || $0.id == base }
@@ -326,8 +333,6 @@ final class Switcher {
             .compactMap { id in eligibleDisplays.first { $0.id == id } }
         let desktops = snapshot?.desktops ?? []
         let membership = snapshot?.windows ?? [:]
-        let offSpaceIDs = Set(membership.values.flatMap { $0 }).subtracting(visible.map(\.id))
-        let offSpace = offSpaceIDs.isEmpty ? [] : WindowAccess.windows(displays: displays, offSpaceIDs: offSpaceIDs)
         let ordered = windowOrder.sort(offSpace) { WindowIdentity(pid: $0.pid, id: $0.id) }
         let liveGroups = windowsByScreen(visible, application: application, appOf: { $0.pid }, screenOf: { $0.displayID })
         let offGroups = windowsByScreen(ordered, application: application, appOf: { $0.pid }, screenOf: { $0.displayID })
