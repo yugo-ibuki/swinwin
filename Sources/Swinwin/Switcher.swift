@@ -70,6 +70,7 @@ final class Switcher {
     private var pendingWindowClick: CGPoint?
     private var windowOrder = StableWindowOrder<WindowIdentity>()
     private var preferWindowID = Set<WindowIdentity>()
+    private var unsupportedRaise = RecentFocusRoute<WindowIdentity>()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var session: Session?
@@ -146,6 +147,7 @@ final class Switcher {
         // switch from a fresh inventory rather than reusing the previous layout's state.
         windowOrder = StableWindowOrder()
         preferWindowID.removeAll()
+        unsupportedRaise = RecentFocusRoute()
         spaceTransitions = SpaceTransitionHistory()
         overlay.resetForDisplayChange()
         // Keep swallowed key-downs paired with their key-ups; the event tap stays installed.
@@ -568,6 +570,13 @@ final class Switcher {
             guard let self, self.pendingFocus == ticket else { return }
             let identity = WindowIdentity(pid: window.pid, id: window.id)
             let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
+            if !sameApp, self.unsupportedRaise.contains(identity, now: ProcessInfo.processInfo.systemUptime) {
+                if WindowAccess.activateSingleWindow(window, reason: "recent unsupported AXRaise") {
+                    self.completeFocus(window, from: sourceDisplay, requested: true)
+                    return
+                }
+                self.unsupportedRaise.forget(identity)
+            }
             guard sameApp || self.preferWindowID.contains(identity) else {
                 self.resolveAndFocusUsingAX(window, from: sourceDisplay, ticket: ticket)
                 return
@@ -600,6 +609,9 @@ final class Switcher {
                 let requestedAt = clock.now
                 let requested = result != .rejected
                 self.performanceLog.info("Focus (window \(id), pid \(pid)): lookup=\(started.duration(to: resolvedAt), privacy: .public); main queue=\(resolvedAt.duration(to: focusing), privacy: .public); request=\(focusing.duration(to: requestedAt), privacy: .public); accepted=\(requested)")
+                if result == .activatedAfterUnsupportedRaise {
+                    self.unsupportedRaise.record(WindowIdentity(pid: pid, id: id), now: ProcessInfo.processInfo.systemUptime)
+                }
                 if result == .requestedByIDAfterAXFailure {
                     if self.preferWindowID.count >= 128 { self.preferWindowID.removeAll(keepingCapacity: true) }
                     self.preferWindowID.insert(WindowIdentity(pid: pid, id: id))
@@ -683,6 +695,7 @@ final class Switcher {
         }
         guard stillCurrent(), result.1 else { return }
         preferWindowID.remove(WindowIdentity(pid: pid, id: id))
+        unsupportedRaise.forget(WindowIdentity(pid: pid, id: id))
         performanceLog.info("Confirmed key window \(id) still covered by \(cover); attempting one targeted repair")
         WindowAccess.repairCoveredWindow(window, resolved: result.0)
         do { try await Task.sleep(for: .milliseconds(100)) } catch { return }

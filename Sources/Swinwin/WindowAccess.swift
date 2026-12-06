@@ -181,6 +181,7 @@ struct WindowAccess {
         case rejected
         case requested
         case requestedByIDAfterAXFailure
+        case activatedAfterUnsupportedRaise
     }
 
     @MainActor
@@ -212,8 +213,14 @@ struct WindowAccess {
             return focusFallback(target, resolved: nil, reason: resolved == nil ? "AX window not found" : "AX window changed")
         }
         let window = resolved.window
+        let clock = ContinuousClock(), raisedAt = clock.now
         let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         guard raise == .success else {
+            logger.info("AXRaise for window \(target.id) returned \(raise.rawValue) after \(raisedAt.duration(to: clock.now), privacy: .public)")
+            if raise == .attributeUnsupported || raise == .actionUnsupported {
+                if activateSingleWindow(target, reason: "AXRaise unsupported") { return .activatedAfterUnsupportedRaise }
+                return focusByWindowID(target, resolved: resolved) ? .requestedByIDAfterAXFailure : .rejected
+            }
             return focusFallback(target, resolved: resolved, reason: "AXRaise returned \(raise.rawValue)")
         }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -261,7 +268,9 @@ struct WindowAccess {
     /// Some apps expose a normal WindowServer window but no usable AXRaise action. Do not
     /// activate the entire app if doing so might pick another window (including another Space).
     @MainActor
-    private static func activateSingleWindow(_ target: WindowInfo, reason: String) -> Bool {
+    static func activateSingleWindow(_ target: WindowInfo, reason: String) -> Bool {
+        guard AXIsProcessTrusted(), !target.owner.isTerminated else { return false }
+        let clock = ContinuousClock(), started = clock.now
         let windows = windowRows(scope: .optionAll).compactMap { row -> (id: CGWindowID, bounds: CGRect, onScreen: Bool, hasTitle: Bool)? in
             guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid,
                   (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
@@ -272,6 +281,7 @@ struct WindowAccess {
             let hasTitle = !(row[kCGWindowName as String] as? String ?? "").isEmpty
             return (id, bounds, onScreen, hasTitle)
         }
+        let collected = clock.now
         let bundle = target.owner.bundleIdentifier ?? "unknown"
         let isUnique = canActivateSingleWindow(target.id, among: windows)
             || canActivateSingleWindow(target.id, among: windows, desktopWindows: SpaceAccess.desktopWindowIDs())
@@ -279,8 +289,9 @@ struct WindowAccess {
             logger.info("App activation unavailable for \(bundle, privacy: .public): \(reason, privacy: .public); no unique visible window")
             return false
         }
+        let validated = clock.now
         let activated = target.owner.activate(options: [])
-        logger.info("Single-window activation for \(bundle, privacy: .public): \(reason, privacy: .public); requested=\(activated)")
+        logger.info("Single-window activation for \(bundle, privacy: .public): \(reason, privacy: .public); inventory=\(started.duration(to: collected), privacy: .public); checks=\(collected.duration(to: validated), privacy: .public); activate=\(validated.duration(to: clock.now), privacy: .public); requested=\(activated)")
         return activated
     }
 
