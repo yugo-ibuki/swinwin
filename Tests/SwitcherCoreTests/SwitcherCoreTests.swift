@@ -3,6 +3,22 @@ import XCTest
 import SwitcherCore
 
 final class SwitcherCoreTests: XCTestCase {
+    func testScopedActivationInventoryPreservesSiblingDecision() {
+        let bounds = CGRect(x: 0, y: 0, width: 500, height: 400)
+        typealias Row = (id: Int, bounds: CGRect, onScreen: Bool, hasTitle: Bool)
+        for mask in 0..<16 {
+            let rows: [Row] = [(1, bounds, true, true), (2, bounds, mask & 1 != 0, false),
+                               (3, bounds, mask & 2 != 0, true)]
+            var desktops: Set<Int> = [1]
+            if mask & 4 != 0 { desktops.insert(2) }
+            if mask & 8 != 0 { desktops.insert(3) }
+            let scoped = rows.filter { $0.onScreen || desktops.contains($0.id) }
+            XCTAssertEqual(canActivateSingleWindow(1, among: scoped, desktopWindows: desktops),
+                           canActivateSingleWindow(1, among: rows, desktopWindows: desktops))
+            XCTAssertEqual(canActivateSingleWindow(1, among: scoped, desktopWindows: desktops), mask == 0)
+        }
+    }
+
     func testFirstPressAdvancesFromTheActiveWindowAndWraps() throws {
         let candidates = [11, 22, 33]
         var selection = try XCTUnwrap(Selection(candidates: candidates, current: 11))

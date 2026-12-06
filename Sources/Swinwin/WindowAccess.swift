@@ -271,7 +271,10 @@ struct WindowAccess {
     static func activateSingleWindow(_ target: WindowInfo, reason: String) -> Bool {
         guard AXIsProcessTrusted(), !target.owner.isTerminated else { return false }
         let clock = ContinuousClock(), started = clock.now
-        let windows = windowRows(scope: .optionAll).compactMap { row -> (id: CGWindowID, bounds: CGRect, onScreen: Bool, hasTitle: Bool)? in
+        let desktopIDs = SpaceAccess.desktopWindowIDs()
+        let scoped = desktopIDs.flatMap { scopedActivationRows(for: target.id, desktopIDs: $0) }
+        let rows = scoped ?? windowRows(scope: .optionAll)
+        let windows = rows.compactMap { row -> (id: CGWindowID, bounds: CGRect, onScreen: Bool, hasTitle: Bool)? in
             guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid,
                   (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   ((row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
@@ -283,16 +286,34 @@ struct WindowAccess {
         }
         let collected = clock.now
         let bundle = target.owner.bundleIdentifier ?? "unknown"
-        let isUnique = canActivateSingleWindow(target.id, among: windows)
-            || canActivateSingleWindow(target.id, among: windows, desktopWindows: SpaceAccess.desktopWindowIDs())
+        let isUnique = canActivateSingleWindow(target.id, among: windows, desktopWindows: desktopIDs)
         guard isUnique, !target.owner.isTerminated, isLive(target, onScreenOnly: true) else {
             logger.info("App activation unavailable for \(bundle, privacy: .public): \(reason, privacy: .public); no unique visible window")
             return false
         }
         let validated = clock.now
         let activated = target.owner.activate(options: [])
-        logger.info("Single-window activation for \(bundle, privacy: .public): \(reason, privacy: .public); inventory=\(started.duration(to: collected), privacy: .public); checks=\(collected.duration(to: validated), privacy: .public); activate=\(validated.duration(to: clock.now), privacy: .public); requested=\(activated)")
+        logger.info("Single-window activation for \(bundle, privacy: .public): \(reason, privacy: .public); scoped=\(scoped != nil); inventory=\(started.duration(to: collected), privacy: .public); checks=\(collected.duration(to: validated), privacy: .public); activate=\(validated.duration(to: clock.now), privacy: .public); requested=\(activated)")
         return activated
+    }
+
+    // With corroborated desktop membership, canActivateSingleWindow considers every
+    // on-screen row plus off-screen members of that set; other surfaces cannot count.
+    // Fetch exactly that union without requesting metadata for thousands of hidden surfaces.
+    private static func scopedActivationRows(for target: CGWindowID, desktopIDs: Set<CGWindowID>) -> [[String: Any]]? {
+        guard desktopIDs.contains(target),
+              let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return nil }
+        let key = kCGWindowNumber as String
+        let visibleIDs = Set(visible.compactMap { $0[key] as? CGWindowID })
+        guard visibleIDs.count == visible.count, visibleIDs.contains(target) else { return nil }
+        let remaining = desktopIDs.subtracting(visibleIDs)
+        guard !remaining.isEmpty else { return visible }
+        // CGWindowListCreateDescriptionFromArray expects raw CGWindowID values, not CFNumbers.
+        guard let rawIDs = CFArrayCreateMutable(nil, remaining.count, nil) else { return nil }
+        for id in remaining { CFArrayAppendValue(rawIDs, UnsafeRawPointer(bitPattern: UInt(id))) }
+        guard let off = CGWindowListCreateDescriptionFromArray(rawIDs) as? [[String: Any]],
+              Set(off.compactMap { $0[key] as? CGWindowID }) == remaining else { return nil }
+        return visible + off
     }
 
     private static func windowRows(scope: CGWindowListOption = .optionOnScreenOnly) -> [[String: Any]] {
