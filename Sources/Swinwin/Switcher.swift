@@ -649,12 +649,47 @@ final class Switcher {
                     self.windowOrder.promote(identity)
                     let previous = sourceDisplay == destination ? self.displayAnchor?.previousDisplay : sourceDisplay
                     self.displayAnchor = DisplayAnchor(window: identity, previousDisplay: previous)
-                    self.focusVerification = nil
                     self.performanceLog.info("Confirmed keyboard focus (window \(id), pid \(pid))")
+                    await self.verifyFrontOrder(window)
+                    if !Task.isCancelled { self.focusVerification = nil }
                     return
                 }
             }
         }
+    }
+
+    /// The OS can confirm the right key window while another application's window
+    /// still covers it. Check after settling, never while the user is browsing.
+    private func verifyFrontOrder(_ window: WindowInfo) async {
+        let id = window.id, pid = window.pid
+        func stillCurrent() -> Bool {
+            !Task.isCancelled && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        }
+        func coverage() async -> WindowCoverage {
+            await withCheckedContinuation { continuation in
+                focusVerificationQueue.async { continuation.resume(returning: WindowAccess.coverage(id: id, pid: pid)) }
+            }
+        }
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        guard stillCurrent(), case let .covered(cover) = await coverage(), stillCurrent() else { return }
+        let result = await withCheckedContinuation { continuation in
+            focusVerificationQueue.async {
+                let exact = WindowAccess.resolveFocus(id: id, pid: pid, allowGeometryFallback: false)
+                // Resolution can take time: don't repair a window which already rose,
+                // or one which has since lost keyboard focus to a sibling.
+                let needed = WindowAccess.focusedWindowID(pid: pid) == id && WindowAccess.coverage(id: id, pid: pid) == .covered(cover)
+                continuation.resume(returning: (exact, needed))
+            }
+        }
+        guard stillCurrent(), result.1 else { return }
+        preferWindowID.remove(WindowIdentity(pid: pid, id: id))
+        performanceLog.info("Confirmed key window \(id) still covered by \(cover); attempting one targeted repair")
+        WindowAccess.repairCoveredWindow(window, resolved: result.0)
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        guard stillCurrent() else { return }
+        let outcome = await coverage()
+        guard stillCurrent() else { return }
+        performanceLog.info("Coverage after repair for window \(id): \(String(describing: outcome), privacy: .public)")
     }
 
     /// Opt-in integration smoke test for the real selection/focus pipeline, not the event tap.

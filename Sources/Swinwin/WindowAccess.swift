@@ -147,13 +147,34 @@ struct WindowAccess {
         return FocusTarget(app: app, window: windows[index].0, fingerprint: (liveBounds, liveTitle))
     }
 
+    static func coverage(id: CGWindowID, pid: pid_t) -> WindowCoverage {
+        let rows = windowRows().compactMap { row -> CoverageWindow? in
+            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let bounds = bounds(of: row) else { return nil }
+            return CoverageWindow(id: id, pid: pid, layer: layer, alpha: (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1, bounds: bounds)
+        }
+        return windowCoverage(of: id, pid: pid, in: rows)
+    }
+
     @MainActor
-    static func raiseExactVisibleWindow(_ target: WindowInfo, resolved: FocusTarget) {
+    static func repairCoveredWindow(_ target: WindowInfo, resolved: FocusTarget?) {
+        if let resolved, raiseExactVisibleWindow(target, resolved: resolved) { return }
+        // Rex and other apps may not implement AXRaise. Only activate the app if
+        // the existing all-Space check proves there is no other eligible window.
+        _ = activateSingleWindow(target, reason: "focused window remained covered")
+    }
+
+    @discardableResult
+    @MainActor
+    static func raiseExactVisibleWindow(_ target: WindowInfo, resolved: FocusTarget) -> Bool {
         // Never repair via a geometry/title guess or activate the app as a whole.
-        guard resolved.fingerprint == nil, !target.owner.isTerminated, isLive(target, onScreenOnly: true) else { return }
+        guard resolved.fingerprint == nil, !target.owner.isTerminated, isLive(target, onScreenOnly: true) else { return false }
         AXUIElementSetMessagingTimeout(resolved.window, 0.05)
         let result = AXUIElementPerformAction(resolved.window, kAXRaiseAction as CFString)
-        logger.info("Same-app AXRaise repair (window \(target.id), pid \(target.pid)): result=\(result.rawValue)")
+        logger.info("Targeted AXRaise repair (window \(target.id), pid \(target.pid)): result=\(result.rawValue)")
+        return result == .success
     }
 
     enum FocusRequestResult: Equatable {
