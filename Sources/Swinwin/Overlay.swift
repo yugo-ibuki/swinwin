@@ -267,11 +267,11 @@ struct OverlayView: View {
             if let title = model.pageTitle {
                 HStack(spacing: 12) {
                     if model.showsPageControls {
-                        spaceButton(-1, icon: "chevron.up", label: "前のページ（↑ / A）")
+                        spaceButton(-1, icon: "chevron.up", label: "前のページ（↑）")
                     }
                     Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     if model.showsPageControls {
-                        spaceButton(1, icon: "chevron.down", label: "次のページ（↓ / D）")
+                        spaceButton(1, icon: "chevron.down", label: "次のページ（↓）")
                     }
                 }
                 .frame(height: 36)

@@ -206,15 +206,14 @@ final class Switcher {
             case kVK_Tab: advance(session, direction: direction)
             case kVK_LeftArrow: advance(session, direction: -1)
             case kVK_RightArrow: advance(session, direction: 1)
-            case kVK_UpArrow, kVK_DownArrow, kVK_ANSI_A, kVK_ANSI_D:
+            case kVK_UpArrow, kVK_DownArrow:
                 guard session.usePages else { return false }
-                let previous = key == Int64(kVK_UpArrow) || key == Int64(kVK_ANSI_A)
-                changePage(session, direction: previous ? -1 : 1)
+                changePage(session, direction: key == Int64(kVK_UpArrow) ? -1 : 1)
             case kVK_ANSI_W:
                 // Only consume W during the switcher; Command-W works normally everywhere else.
                 if !repeating { toggleOverview(session, mode: .spaces) }
-            case kVK_ANSI_Q:
-                // Only consume Q during the switcher; Command-Q works normally everywhere else.
+            case kVK_ANSI_A:
+                // Only consume A during the switcher; Command-A works normally everywhere else.
                 if !repeating { toggleOverview(session, mode: .apps) }
             case kVK_Escape: finish(commit: false, reason: "Escape")
             default: return false
@@ -455,7 +454,7 @@ final class Switcher {
                                              icon: .app(first.window.owner.icon),
                                              sections: [section])
                 }
-                session.model.pageTitle = "アプリ別（Q で戻る）"
+                session.model.pageTitle = "アプリ別（A で戻る）"
             }
         } else {
             guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }

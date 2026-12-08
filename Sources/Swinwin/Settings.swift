@@ -138,7 +138,7 @@ struct SettingsView: View {
                 Stepper("表示遅延: \(settings.preferences.delay) ms", value: $settings.preferences.delay, in: 0...1000, step: 10)
                 Toggle("Shift で逆順に移動", isOn: $settings.preferences.reverseWithShift)
                 if settings.preferences.allWindows {
-                    Text("全ウィンドウ切り替え中は Q で候補をアプリごとにまとめて表示できます。")
+                    Text("全ウィンドウ切り替え中は A で候補をアプリごとにまとめて表示できます。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -152,7 +152,7 @@ struct SettingsView: View {
                 Toggle("他の Space のウィンドウを含める（試験的）", isOn: $settings.preferences.otherSpaces)
                     .disabled(!SpaceAccess.isAvailable)
                 if settings.preferences.otherScreens || (settings.preferences.otherSpaces && SpaceAccess.isAvailable) {
-                    Text("切り替え中は A / D（または ↑ / ↓）でページを移り、W でディスプレイ・Space 別、Q でアプリ別にすべての候補をまとめて表示できます。Tab でウィンドウを選びます。")
+                    Text("切り替え中は ↑ / ↓ でページを移り、W でディスプレイ・Space 別、A でアプリ別にすべての候補をまとめて表示できます。Tab でウィンドウを選びます。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
