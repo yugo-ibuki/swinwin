@@ -27,11 +27,13 @@ final class Switcher {
     private enum Navigation {
         case window(Int)
         case page(Int)
-        case overview
+        case overview(OverviewMode)
     }
 
     private final class Session {
         let modifier: CGEventFlags
+        let currentAppOnly: Bool
+        let usePages: Bool
         let display: Display
         let baseDisplay: CGDirectDisplayID?
         let displayNames: [CGDirectDisplayID: String]
@@ -41,9 +43,12 @@ final class Switcher {
         var loadingSpaces: Bool
         var queuedNavigation: [Navigation] = []
 
-        init(modifier: CGEventFlags, display: Display, baseDisplay: CGDirectDisplayID?, displayNames: [CGDirectDisplayID: String],
-             model: OverlayModel, current: Page, front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
+        init(modifier: CGEventFlags, currentAppOnly: Bool, usePages: Bool, display: Display, baseDisplay: CGDirectDisplayID?,
+             displayNames: [CGDirectDisplayID: String], model: OverlayModel, current: Page, front: CGWindowID?,
+             direction: Int, loadingSpaces: Bool) {
             self.modifier = modifier
+            self.currentAppOnly = currentAppOnly
+            self.usePages = usePages
             self.display = display
             self.baseDisplay = baseDisplay
             self.displayNames = displayNames
@@ -202,12 +207,15 @@ final class Switcher {
             case kVK_LeftArrow: advance(session, direction: -1)
             case kVK_RightArrow: advance(session, direction: 1)
             case kVK_UpArrow, kVK_DownArrow, kVK_ANSI_A, kVK_ANSI_D:
-                guard session.model.pageTitle != nil else { return false }
+                guard session.usePages else { return false }
                 let previous = key == Int64(kVK_UpArrow) || key == Int64(kVK_ANSI_A)
                 changePage(session, direction: previous ? -1 : 1)
             case kVK_ANSI_W:
                 // Only consume W during the switcher; Command-W works normally everywhere else.
-                if !repeating { toggleOverview(session) }
+                if !repeating { toggleOverview(session, mode: .spaces) }
+            case kVK_ANSI_Q:
+                // Only consume Q during the switcher; Command-Q works normally everywhere else.
+                if !repeating { toggleOverview(session, mode: .apps) }
             case kVK_Escape: finish(commit: false, reason: "Escape")
             default: return false
             }
@@ -272,10 +280,12 @@ final class Switcher {
         let current = Page(id: .current, title: displayName.map { "\($0)（現在）" } ?? "現在の Space", windows: candidates)
         let cardWidth = min(max(120, preferences.thumbnailWidth), 280, max(72, display.screen.visibleFrame.width - 48))
         let model = OverlayModel(windows: candidates, selected: nil, pageTitle: usePages ? current.title : nil,
-                                 cardWidth: cardWidth, showIcons: preferences.largeIcons, highQuality: preferences.highQuality)
+                                 showsPageControls: usePages, cardWidth: cardWidth, showIcons: preferences.largeIcons,
+                                 highQuality: preferences.highQuality)
         let displayNames = Dictionary(displays.map { ($0.id, $0.screen.localizedName) }, uniquingKeysWith: { first, _ in first })
-        let newSession = Session(modifier: modifier, display: display, baseDisplay: base, displayNames: displayNames,
-                                 model: model, current: current, front: front?.id, direction: direction, loadingSpaces: usePages)
+        let newSession = Session(modifier: modifier, currentAppOnly: currentAppOnly, usePages: usePages, display: display,
+                                 baseDisplay: base, displayNames: displayNames, model: model, current: current,
+                                 front: front?.id, direction: direction, loadingSpaces: usePages)
         model.selected = newSession.pager.selected
         model.onPageChange = { [weak self, weak newSession] direction in
             guard let self, let newSession, self.session === newSession else { return }
@@ -378,7 +388,7 @@ final class Switcher {
             switch action {
             case let .window(direction): session.pager.advanceWindow(direction)
             case let .page(direction): session.pager.changePage(direction)
-            case .overview: toggleOverviewSelection(session)
+            case let .overview(mode): toggleOverviewSelection(session, mode: mode)
             }
         }
         session.queuedNavigation.removeAll()
@@ -392,40 +402,66 @@ final class Switcher {
         showPage(session)
     }
 
-    private func toggleOverview(_ session: Session) {
-        if session.loadingSpaces { session.queuedNavigation.append(.overview); return }
-        guard session.pager.canChangePage else { return }
-        toggleOverviewSelection(session)
+    private func toggleOverview(_ session: Session, mode: OverviewMode) {
+        if mode == .apps, session.currentAppOnly { return }
+        if session.loadingSpaces { session.queuedNavigation.append(.overview(mode)); return }
+        if mode == .spaces, !session.pager.canChangePage { return }
+        toggleOverviewSelection(session, mode: mode)
         showPage(session)
     }
 
-    private func toggleOverviewSelection(_ session: Session) {
-        let displays = Dictionary(session.pages.flatMap { $0.windows.map { ($0.id, $0.displayID) } },
+    private func toggleOverviewSelection(_ session: Session, mode: OverviewMode) {
+        switch mode {
+        case .spaces:
+            let displays = Dictionary(session.pages.flatMap { $0.windows.map { ($0.id, $0.displayID) } },
+                                      uniquingKeysWith: { first, _ in first })
+            session.pager.toggleOverview(mode: .spaces, groupedBy: { displays[$0] })
+        case .apps:
+            guard !session.currentAppOnly else { return }
+            let apps = Dictionary(session.pages.flatMap { $0.windows.map { ($0.id, $0.pid) } },
                                   uniquingKeysWith: { first, _ in first })
-        session.pager.toggleOverview(groupedBy: { displays[$0] })
+            session.pager.toggleOverview(mode: .apps, groupedBy: { apps[$0] })
+        }
     }
 
     private func showPage(_ session: Session) {
-        if let overview = session.pager.overviewCandidates {
+        if let overview = session.pager.overviewCandidates, let mode = session.pager.overviewMode {
             let entries = session.pages.flatMap { page in
                 page.windows.map { ($0.id, (window: $0, page: page.id, label: page.spaceLabel)) }
             }
             let byID = Dictionary(entries, uniquingKeysWith: { first, _ in first })
             let ordered = overview.compactMap { byID[$0] }
             session.model.windows = ordered.map(\.window)
-            session.model.displayBlocks = blocksInFirstSeenOrder(ordered, by: \.window.displayID).map { display in
-                let spaces = blocksInFirstSeenOrder(display.items, by: \.page).compactMap { space -> OverlaySpaceBlock? in
-                    guard let first = space.items.first else { return nil }
-                    return OverlaySpaceBlock(id: first.window.id, title: first.label, windows: space.items.map(\.window))
+            switch mode {
+            case .spaces:
+                session.model.blocks = blocksInFirstSeenOrder(ordered, by: \.window.displayID).map { display in
+                    let spaces = blocksInFirstSeenOrder(display.items, by: \.page).compactMap { space -> OverlaySectionBlock? in
+                        guard let first = space.items.first else { return nil }
+                        return OverlaySectionBlock(id: first.window.id, title: first.label, windows: space.items.map(\.window))
+                    }
+                    return OverlayGroupBlock(id: .display(display.key),
+                                             title: session.displayNames[display.key] ?? "ディスプレイ",
+                                             icon: .display,
+                                             sections: spaces)
                 }
-                return OverlayDisplayBlock(id: display.key, title: session.displayNames[display.key] ?? "ディスプレイ", spaces: spaces)
+                session.model.pageTitle = "すべての候補（W で戻る）"
+            case .apps:
+                session.model.blocks = blocksInFirstSeenOrder(ordered, by: \.window.pid).compactMap { app in
+                    guard let first = app.items.first else { return nil }
+                    let section = OverlaySectionBlock(id: first.window.id, title: nil, windows: app.items.map(\.window))
+                    let title = first.window.appName.isEmpty ? "アプリケーション" : first.window.appName
+                    return OverlayGroupBlock(id: .app(app.key),
+                                             title: title,
+                                             icon: .app(first.window.owner.icon),
+                                             sections: [section])
+                }
+                session.model.pageTitle = "アプリ別（Q で戻る）"
             }
-            session.model.pageTitle = "すべての候補（W で戻る）"
         } else {
             guard let page = session.pages.first(where: { $0.id == session.pager.page }) else { return }
             session.model.windows = page.windows
-            session.model.displayBlocks = []
-            session.model.pageTitle = page.title
+            session.model.blocks = []
+            session.model.pageTitle = session.usePages ? page.title : nil
         }
         session.model.selected = session.pager.selected
         session.model.canChangePage = session.pager.canChangePage

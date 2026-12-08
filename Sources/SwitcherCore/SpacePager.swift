@@ -74,12 +74,17 @@ public struct SpaceTransitionHistory<Space: Hashable> {
     }
 }
 
+public enum OverviewMode: Equatable, Sendable {
+    case spaces
+    case apps
+}
+
 /// Navigation among Space pages and within a page are separate operations.
 public struct SpacePager<Page: Hashable, Window: Hashable> {
     public private(set) var page: Page
     private var order: [Page]
     private var selections: [Page: Selection<Window>] = [:]
-    private var overview: Selection<Window>?
+    private var overview: (mode: OverviewMode, selection: Selection<Window>)?
 
     public init(currentPage: Page, windows: [Window], currentWindow: Window?, direction: Int) {
         page = currentPage
@@ -87,31 +92,36 @@ public struct SpacePager<Page: Hashable, Window: Hashable> {
         selections[currentPage] = Selection(candidates: windows, current: currentWindow, direction: direction)
     }
 
-    public var selected: Window? { overview?.selected ?? selections[page]?.selected }
+    public var selected: Window? { overview?.selection.selected ?? selections[page]?.selected }
     public var canChangePage: Bool { order.count > 1 }
-    public var overviewCandidates: [Window]? { overview?.candidates }
+    public var overviewMode: OverviewMode? { overview?.mode }
+    public var overviewCandidates: [Window]? { overview?.selection.candidates }
 
     public func pageContaining(_ window: Window) -> Page? {
         if selections[page]?.candidates.contains(window) == true { return page }
         return order.first { selections[$0]?.candidates.contains(window) == true }
     }
 
-    public mutating func toggleOverview() { toggleOverview(groupedBy: { $0 }) }
+    public mutating func toggleOverview(mode: OverviewMode = .spaces) {
+        toggleOverview(mode: mode, groupedBy: { $0 })
+    }
 
-    public mutating func toggleOverview<Group: Hashable>(groupedBy group: (Window) -> Group) {
-        if overview != nil { leaveOverview(); return }
-        guard canChangePage, let index = order.firstIndex(of: page) else { return }
+    public mutating func toggleOverview<Group: Hashable>(mode: OverviewMode = .spaces, groupedBy group: (Window) -> Group) {
+        if overview?.mode == mode { leaveOverview(); return }
+        if mode == .spaces, !canChangePage { return }
+        if overview != nil { leaveOverview() }
+        guard let index = order.firstIndex(of: page) else { return }
         let pages = order[index...] + order[..<index]
         var seen = Set<Window>()
         let windows = pages.flatMap { selections[$0]?.candidates ?? [] }.filter { seen.insert($0).inserted }
         let ordered = blocksInFirstSeenOrder(windows, by: group).flatMap(\.items)
-        var selection = Selection(candidates: ordered)
-        if let selected { selection?.select(selected) }
-        overview = selection
+        guard var selection = Selection(candidates: ordered) else { return }
+        if let selected { selection.select(selected) }
+        overview = (mode, selection)
     }
 
     private mutating func leaveOverview() {
-        guard let selected = overview?.selected else { return }
+        guard let selected = overview?.selection.selected else { return }
         overview = nil
         if let origin = pageContaining(selected) {
             page = origin
@@ -134,7 +144,7 @@ public struct SpacePager<Page: Hashable, Window: Hashable> {
     }
 
     public mutating func advanceWindow(_ direction: Int) {
-        if overview != nil { overview?.advance(direction) }
+        if overview != nil { overview?.selection.advance(direction) }
         else { selections[page]?.advance(direction) }
     }
 }

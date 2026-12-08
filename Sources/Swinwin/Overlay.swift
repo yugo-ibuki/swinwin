@@ -3,13 +3,24 @@ import OSLog
 import ScreenCaptureKit
 import SwiftUI
 
-struct OverlayDisplayBlock: Identifiable {
-    let id: CGDirectDisplayID
-    let title: String
-    let spaces: [OverlaySpaceBlock]
+enum OverlayBlockIcon {
+    case display
+    case app(NSImage?)
 }
 
-struct OverlaySpaceBlock: Identifiable {
+struct OverlayGroupBlock: Identifiable {
+    enum ID: Hashable {
+        case display(CGDirectDisplayID)
+        case app(pid_t)
+    }
+
+    let id: ID
+    let title: String
+    let icon: OverlayBlockIcon
+    let sections: [OverlaySectionBlock]
+}
+
+struct OverlaySectionBlock: Identifiable {
     let id: CGWindowID
     let title: String?
     let windows: [WindowInfo]
@@ -31,9 +42,9 @@ private enum BlockLayout {
         CGFloat(count) * cardWidth + CGFloat(max(count - 1, 0)) * cardGap
     }
 
-    static func innerWidth(_ block: OverlayDisplayBlock, cardWidth: CGFloat) -> CGFloat {
-        block.spaces.reduce(CGFloat(max(block.spaces.count - 1, 0)) * spaceGap) { width, space in
-            width + cardsWidth(count: space.windows.count, cardWidth: cardWidth) + (space.title == nil ? 0 : 2 * spacePadding)
+    static func innerWidth(_ block: OverlayGroupBlock, cardWidth: CGFloat) -> CGFloat {
+        block.sections.reduce(CGFloat(max(block.sections.count - 1, 0)) * spaceGap) { width, section in
+            width + cardsWidth(count: section.windows.count, cardWidth: cardWidth) + (section.title == nil ? 0 : 2 * spacePadding)
         }
     }
 }
@@ -119,8 +130,9 @@ final class PreviewCache {
 final class OverlayModel: ObservableObject {
     @Published var windows: [WindowInfo] { didSet { schedulePreviews() } }
     @Published var pageTitle: String?
-    @Published var displayBlocks: [OverlayDisplayBlock] = []
+    @Published var blocks: [OverlayGroupBlock] = []
     @Published var canChangePage = false
+    let showsPageControls: Bool
     let cardWidth: CGFloat
     let showIcons: Bool
     let highQuality: Bool
@@ -141,10 +153,11 @@ final class OverlayModel: ObservableObject {
     private var attempted = Set<CGWindowID>()
     private var captureTask: Task<Void, Never>?
 
-    init(windows: [WindowInfo], selected: CGWindowID?, pageTitle: String?, cardWidth: CGFloat, showIcons: Bool, highQuality: Bool) {
+    init(windows: [WindowInfo], selected: CGWindowID?, pageTitle: String?, showsPageControls: Bool, cardWidth: CGFloat, showIcons: Bool, highQuality: Bool) {
         self.windows = windows
         self.selected = selected
         self.pageTitle = pageTitle
+        self.showsPageControls = showsPageControls
         self.cardWidth = cardWidth
         self.showIcons = showIcons
         self.highQuality = highQuality
@@ -253,9 +266,13 @@ struct OverlayView: View {
         VStack(spacing: 0) {
             if let title = model.pageTitle {
                 HStack(spacing: 12) {
-                    spaceButton(-1, icon: "chevron.up", label: "前のページ（↑ / A）")
+                    if model.showsPageControls {
+                        spaceButton(-1, icon: "chevron.up", label: "前のページ（↑ / A）")
+                    }
                     Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    spaceButton(1, icon: "chevron.down", label: "次のページ（↓ / D）")
+                    if model.showsPageControls {
+                        spaceButton(1, icon: "chevron.down", label: "次のページ（↓ / D）")
+                    }
                 }
                 .frame(height: 36)
             }
@@ -296,34 +313,48 @@ struct OverlayView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 Group {
-                    if model.displayBlocks.isEmpty {
+                    if model.blocks.isEmpty {
                         LazyHStack(spacing: BlockLayout.cardGap) {
                             ForEach(model.windows, content: cardButton)
                         }
                     } else {
                         HStack(spacing: BlockLayout.gap) {
-                            ForEach(model.displayBlocks, content: displayBlock)
+                            ForEach(model.blocks, content: groupBlock)
                         }
                     }
                 }.padding(10)
             }
             .onAppear { if let id = model.selected { proxy.scrollTo(id, anchor: .center) } }
             .onChange(of: model.selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
-            .onChange(of: model.displayBlocks.map(\.id)) { _, _ in
+            .onChange(of: model.blocks.map(\.id)) { _, _ in
                 if let id = model.selected { proxy.scrollTo(id, anchor: .center) }
             }
         }
     }
 
-    private func displayBlock(_ block: OverlayDisplayBlock) -> some View {
+    private func groupBlock(_ block: OverlayGroupBlock) -> some View {
         VStack(alignment: .leading, spacing: BlockLayout.titleGap) {
-            Label(block.title, systemImage: "display")
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-                .frame(maxWidth: BlockLayout.innerWidth(block, cardWidth: model.cardWidth), alignment: .leading)
-                .frame(height: BlockLayout.titleHeight)
+            Group {
+                switch block.icon {
+                case .display:
+                    Label(block.title, systemImage: "display")
+                case let .app(icon):
+                    HStack(spacing: 5) {
+                        if let icon {
+                            Image(nsImage: icon).resizable().scaledToFit().frame(width: 14, height: 14)
+                        } else {
+                            Image(systemName: "app")
+                        }
+                        Text(block.title)
+                    }
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .frame(maxWidth: BlockLayout.innerWidth(block, cardWidth: model.cardWidth), alignment: .leading)
+            .frame(height: BlockLayout.titleHeight)
             HStack(alignment: .bottom, spacing: BlockLayout.spaceGap) {
-                ForEach(block.spaces, content: spaceBlock)
+                ForEach(block.sections, content: sectionBlock)
             }
         }
         .padding(BlockLayout.padding)
@@ -333,7 +364,7 @@ struct OverlayView: View {
         .accessibilityLabel(block.title)
     }
 
-    private func spaceBlock(_ block: OverlaySpaceBlock) -> some View {
+    private func sectionBlock(_ block: OverlaySectionBlock) -> some View {
         let row = HStack(spacing: BlockLayout.cardGap) {
             ForEach(block.windows, content: cardButton)
         }
@@ -487,15 +518,16 @@ final class Overlay {
 
     private func frame(for model: OverlayModel, on screen: NSScreen) -> CGRect {
         let available = screen.visibleFrame
-        let grouped = !model.displayBlocks.isEmpty
-        let desired = grouped ? model.displayBlocks.reduce(20 + CGFloat(model.displayBlocks.count - 1) * BlockLayout.gap) {
+        let grouped = !model.blocks.isEmpty
+        let desired = grouped ? model.blocks.reduce(20 + CGFloat(model.blocks.count - 1) * BlockLayout.gap) {
             $0 + BlockLayout.innerWidth($1, cardWidth: model.cardWidth) + 2 * BlockLayout.padding
         } : CGFloat(model.windows.count) * (model.cardWidth + BlockLayout.cardGap) + 12
         let hasHeader = model.pageTitle != nil
-        let hasSpaces = model.displayBlocks.contains { $0.spaces.contains { $0.title != nil } }
-        let width = min(max(72, available.width - 28), max(hasHeader ? 300 : 0, desired))
+        let hasSections = model.blocks.contains { $0.sections.contains { $0.title != nil } }
+        let minHeaderWidth: CGFloat = model.showsPageControls ? 300 : 220
+        let width = min(max(72, available.width - 28), max(hasHeader ? minHeaderWidth : 0, desired))
         let height = ceil(model.cardWidth * 0.62 + 60 + (hasHeader ? 36 : 0) + (grouped ? BlockLayout.extraHeight : 0)
-                          + (hasSpaces ? BlockLayout.extraSpaceHeight : 0))
+                          + (hasSections ? BlockLayout.extraSpaceHeight : 0))
         return CGRect(x: available.midX - width / 2, y: available.midY - height / 2, width: width, height: height).integral
     }
 

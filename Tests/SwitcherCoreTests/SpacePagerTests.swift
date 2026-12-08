@@ -85,13 +85,62 @@ final class SpacePagerTests: XCTestCase {
         var pager = SpacePager(currentPage: 0, windows: [], currentWindow: Optional<Int>.none, direction: 1)
         pager.toggleOverview()
         XCTAssertNil(pager.overviewCandidates)
+        pager.toggleOverview(mode: .apps)
+        XCTAssertNil(pager.overviewCandidates)
         pager.setPages([(0, []), (1, [11]), (2, [21])])
         pager.toggleOverview()
+        XCTAssertEqual(pager.overviewMode, .spaces)
         XCTAssertEqual(pager.selected, 11)
         pager.changePage(1)
         XCTAssertNil(pager.overviewCandidates)
         XCTAssertEqual(pager.page, 2)
         XCTAssertEqual(pager.selected, 21)
+    }
+
+    func testAppOverviewWorksOnSinglePageAndRestoresFlatSelection() {
+        let apps = [11: "Chrome", 12: "Chrome", 21: "Terminal", 22: "Terminal", 31: "Finder"]
+        var pager = SpacePager(currentPage: 0, windows: [11, 21, 12, 31, 22], currentWindow: 11, direction: 1)
+        XCTAssertFalse(pager.canChangePage)
+        XCTAssertEqual(pager.selected, 21)
+        pager.toggleOverview(mode: .apps, groupedBy: { apps[$0] })
+        XCTAssertEqual(pager.overviewMode, .apps)
+        XCTAssertEqual(pager.overviewCandidates, [11, 12, 21, 22, 31])
+        XCTAssertEqual(pager.selected, 21)
+        // Pressing W when only one page exists must not disturb app grouping.
+        pager.toggleOverview(mode: .spaces)
+        XCTAssertEqual(pager.overviewMode, .apps)
+        pager.advanceWindow(1)
+        XCTAssertEqual(pager.selected, 22)
+        pager.toggleOverview(mode: .apps, groupedBy: { apps[$0] })
+        XCTAssertNil(pager.overviewMode)
+        XCTAssertNil(pager.overviewCandidates)
+        XCTAssertEqual(pager.selected, 22)
+        pager.advanceWindow(-1)
+        XCTAssertEqual(pager.selected, 31)
+    }
+
+    func testAppOverviewAggregatesAcrossPagesAndSwitchesCleanlyWithSpaceOverview() {
+        let apps = [11: 100, 12: 100, 21: 200, 22: 200, 31: 300]
+        let displays = [11: 1, 21: 1, 12: 2, 31: 2, 22: 1]
+        var pager = SpacePager(currentPage: 0, windows: [11, 21], currentWindow: 11, direction: 1)
+        pager.setPages([(0, [11, 21]), (1, [12, 31]), (2, [22])])
+        pager.toggleOverview(mode: .apps, groupedBy: { apps[$0] })
+        XCTAssertEqual(pager.overviewMode, .apps)
+        XCTAssertEqual(pager.overviewCandidates, [11, 12, 21, 22, 31])
+        XCTAssertEqual(pager.selected, 21)
+        pager.advanceWindow(1)
+        XCTAssertEqual(pager.selected, 22)
+        XCTAssertEqual(pager.pageContaining(22), 2)
+        // Switching directly from Q (.apps) to W (.spaces) keeps the selected window.
+        pager.toggleOverview(mode: .spaces, groupedBy: { displays[$0] })
+        XCTAssertEqual(pager.overviewMode, .spaces)
+        XCTAssertEqual(pager.selected, 22)
+        XCTAssertEqual(pager.overviewCandidates, [22, 11, 21, 12, 31])
+        // Returning from W lands on the selected window's owning page.
+        pager.toggleOverview(mode: .spaces, groupedBy: { displays[$0] })
+        XCTAssertNil(pager.overviewMode)
+        XCTAssertEqual(pager.page, 2)
+        XCTAssertEqual(pager.selected, 22)
     }
 
     func testEmptyCurrentSpaceDoesNotSelectARemoteWindowUntilNavigation() {
