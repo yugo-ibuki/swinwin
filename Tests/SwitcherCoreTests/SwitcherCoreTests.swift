@@ -132,8 +132,8 @@ final class SwitcherCoreTests: XCTestCase {
         defer { store.removePersistentDomain(forName: name) }
         var preferences = Preferences.load(from: store)
         XCTAssertEqual(preferences.delay, 80)
-        XCTAssertTrue(preferences.allWindows && preferences.currentApp && preferences.login)
-        XCTAssertFalse(preferences.otherScreens || preferences.reverseWithShift || preferences.dockIcon)
+        XCTAssertTrue(preferences.allWindows && preferences.currentApp && preferences.login && preferences.reverseWithShift)
+        XCTAssertFalse(preferences.otherScreens || preferences.dockIcon)
         preferences.otherScreens = true
         preferences.placement = .pointer
         preferences.delay = 100

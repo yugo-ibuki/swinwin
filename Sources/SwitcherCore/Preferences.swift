@@ -12,7 +12,7 @@ public struct Preferences: Codable, Equatable {
         get { includesOtherSpaces ?? false }
         set { includesOtherSpaces = newValue ? true : nil }
     }
-    public var reverseWithShift = false
+    public var reverseWithShift = true
     public var appearance = "system"
     public var thumbnailWidth = 176.0
     public var highQuality = true
