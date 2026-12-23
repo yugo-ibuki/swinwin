@@ -38,14 +38,16 @@ final class Switcher {
         let baseDisplay: CGDirectDisplayID?
         let displayNames: [CGDirectDisplayID: String]
         let model: OverlayModel
+        /// Bounds of the windows nothing covered when the switcher opened.
+        let uncoveredBounds: [CGWindowID: CGRect]
         var pager: SpacePager<PageID, CGWindowID>
         var pages: [Page]
         var loadingSpaces: Bool
         var queuedNavigation: [Navigation] = []
 
         init(modifier: CGEventFlags, currentAppOnly: Bool, usePages: Bool, display: Display, baseDisplay: CGDirectDisplayID?,
-             displayNames: [CGDirectDisplayID: String], model: OverlayModel, current: Page, front: CGWindowID?,
-             direction: Int, loadingSpaces: Bool) {
+             displayNames: [CGDirectDisplayID: String], model: OverlayModel, uncoveredBounds: [CGWindowID: CGRect],
+             current: Page, front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
             self.modifier = modifier
             self.currentAppOnly = currentAppOnly
             self.usePages = usePages
@@ -53,6 +55,7 @@ final class Switcher {
             self.baseDisplay = baseDisplay
             self.displayNames = displayNames
             self.model = model
+            self.uncoveredBounds = uncoveredBounds
             self.pages = [current]
             self.pager = SpacePager(currentPage: current.id, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
             self.loadingSpaces = loadingSpaces
@@ -282,9 +285,11 @@ final class Switcher {
                                  showsPageControls: usePages, cardWidth: cardWidth, showIcons: preferences.largeIcons,
                                  highQuality: preferences.highQuality)
         let displayNames = Dictionary(displays.map { ($0.id, $0.screen.localizedName) }, uniquingKeysWith: { first, _ in first })
+        let uncovered = uncoveredWindows(visibleWindows, boundsOf: \.bounds)
+        let uncoveredBounds = Dictionary(uncovered.map { ($0.id, $0.bounds) }, uniquingKeysWith: { first, _ in first })
         let newSession = Session(modifier: modifier, currentAppOnly: currentAppOnly, usePages: usePages, display: display,
-                                 baseDisplay: base, displayNames: displayNames, model: model, current: current,
-                                 front: front?.id, direction: direction, loadingSpaces: usePages)
+                                 baseDisplay: base, displayNames: displayNames, model: model,
+                                 uncoveredBounds: uncoveredBounds, current: current, front: front?.id, direction: direction, loadingSpaces: usePages)
         model.selected = newSession.pager.selected
         model.onPageChange = { [weak self, weak newSession] direction in
             guard let self, let newSession, self.session === newSession else { return }
@@ -319,6 +324,7 @@ final class Switcher {
             let showing = clock.now
             self.overlay.show(newSession.model, on: newSession.display.screen, appearance: preferences.appearance,
                               capture: self.settings.screenRecording, includeOtherSpaces: includeSpaces)
+            self.highlightSelection(newSession)
             let ordered = clock.now
             self.performanceLog.info("Panel ordered in \(showing.duration(to: ordered), privacy: .public); since Tab=\(started.duration(to: ordered), privacy: .public); configured delay=\(delay) ms")
         }
@@ -465,6 +471,12 @@ final class Switcher {
         session.model.selected = session.pager.selected
         session.model.canChangePage = session.pager.canChangePage
         overlay.updatePage(session.model, on: session.display.screen)
+        highlightSelection(session)
+    }
+
+    private func highlightSelection(_ session: Session) {
+        let bounds = session.pager.selected.flatMap { session.uncoveredBounds[$0] }
+        overlay.highlightWindow(at: bounds)
     }
 
     private func advance(_ session: Session, direction: Int) {
@@ -474,6 +486,7 @@ final class Switcher {
         }
         session.pager.advanceWindow(direction)
         session.model.selected = session.pager.selected
+        highlightSelection(session)
     }
 
     private func finish(commit: Bool, reason: String, chosen: CGWindowID? = nil, fade: Bool = true) {

@@ -459,8 +459,43 @@ private final class OverlayBackdrop: NSVisualEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+/// A click-through frame drawn over the real window that is currently selected.
+@MainActor
+private final class WindowHighlight {
+    private lazy var panel: NSPanel = {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        panel.level = .floating // Above normal windows, below the switcher.
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        let border = NSView()
+        border.wantsLayer = true
+        border.layer?.borderColor = NSColor.systemRed.cgColor
+        border.layer?.borderWidth = 5
+        border.layer?.cornerRadius = 10
+        panel.contentView = border
+        return panel
+    }()
+
+    /// `bounds` uses WindowServer coordinates, whose origin is the top left of the main display.
+    func show(around bounds: CGRect) {
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        let frame = CGRect(x: bounds.minX, y: mainHeight - bounds.maxY, width: bounds.width, height: bounds.height)
+        panel.setFrame(frame, display: true)
+        panel.orderFrontRegardless()
+    }
+
+    func hide() { panel.orderOut(nil) }
+}
+
 @MainActor
 final class Overlay {
+    private let windowHighlight = WindowHighlight()
     private var panel: NSPanel?
     private var reusablePanel: NSPanel?
     private var fadingPanels: [ObjectIdentifier: NSPanel] = [:]
@@ -531,7 +566,17 @@ final class Overlay {
         return CGRect(x: available.midX - width / 2, y: available.midY - height / 2, width: width, height: height).integral
     }
 
+    /// Highlights only while the switcher is visible, so a quick switch does not flash a frame.
+    func highlightWindow(at bounds: CGRect?) {
+        guard panel != nil, let bounds else {
+            windowHighlight.hide()
+            return
+        }
+        windowHighlight.show(around: bounds)
+    }
+
     func hide(fade: Bool) {
+        windowHighlight.hide()
         guard let panel else { return }
         self.panel = nil
         panel.ignoresMouseEvents = true
