@@ -207,7 +207,8 @@ final class Switcher {
         if let session {
             switch Int(key) {
             case kVK_Tab: advance(session, direction: direction)
-            case kVK_LeftArrow: advance(session, direction: -1)
+            // Like the system switcher. Avoid keys such as Q, whose shortcut is destructive if pressed just outside a session.
+            case kVK_LeftArrow, kVK_ANSI_Grave: advance(session, direction: -1)
             case kVK_RightArrow: advance(session, direction: 1)
             case kVK_UpArrow, kVK_DownArrow:
                 guard session.usePages else { return false }

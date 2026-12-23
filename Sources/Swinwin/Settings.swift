@@ -137,6 +137,8 @@ struct SettingsView: View {
                 Toggle("現在のアプリ内で切り替え（⌥ Tab）", isOn: $settings.preferences.currentApp)
                 Stepper("表示遅延: \(settings.preferences.delay) ms", value: $settings.preferences.delay, in: 0...1000, step: 10)
                 Toggle("Shift で逆順に移動", isOn: $settings.preferences.reverseWithShift)
+                Text("切り替え中は `（US 配列で Tab の上）または ← でも 1 つ前に戻れます。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 if settings.preferences.allWindows {
                     Text("全ウィンドウ切り替え中は A で候補をアプリごとにまとめて表示できます。")
                         .font(.footnote).foregroundStyle(.secondary)
