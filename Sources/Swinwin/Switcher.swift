@@ -436,7 +436,7 @@ final class Switcher {
     private func showPage(_ session: Session) {
         if let overview = session.pager.overviewCandidates, let mode = session.pager.overviewMode {
             let entries = session.pages.flatMap { page in
-                page.windows.map { ($0.id, (window: $0, page: page.id, label: page.spaceLabel)) }
+                page.windows.map { ($0.id, (window: $0, page: page.id, label: page.spaceLabel, pageTitle: page.title)) }
             }
             let byID = Dictionary(entries, uniquingKeysWith: { first, _ in first })
             let ordered = overview.compactMap { byID[$0] }
@@ -455,14 +455,20 @@ final class Switcher {
                 }
                 session.model.pageTitle = "すべての候補（W で戻る）"
             case .apps:
+                // Similar-looking windows of one app are told apart by their page, unless there is only one.
+                let showsPageTitles = Set(ordered.map(\.page)).count > 1
                 session.model.blocks = blocksInFirstSeenOrder(ordered, by: \.window.pid).compactMap { app in
                     guard let first = app.items.first else { return nil }
-                    let section = OverlaySectionBlock(id: first.window.id, title: nil, windows: app.items.map(\.window))
+                    let sections = blocksInFirstSeenOrder(app.items, by: \.page).compactMap { page -> OverlaySectionBlock? in
+                        guard let first = page.items.first else { return nil }
+                        let title = showsPageTitles ? first.pageTitle : nil
+                        return OverlaySectionBlock(id: first.window.id, title: title, windows: page.items.map(\.window))
+                    }
                     let title = first.window.appName.isEmpty ? "アプリケーション" : first.window.appName
                     return OverlayGroupBlock(id: .app(app.key),
                                              title: title,
                                              icon: .app(first.window.owner.icon),
-                                             sections: [section])
+                                             sections: sections)
                 }
                 session.model.pageTitle = "アプリ別（A で戻る）"
             }
