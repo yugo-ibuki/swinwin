@@ -219,6 +219,9 @@ final class Switcher {
             case kVK_ANSI_A:
                 // Only consume A during the switcher; Command-A works normally everywhere else.
                 if !repeating { toggleOverview(session, mode: .apps) }
+            case kVK_ANSI_Q:
+                // Q is next to Tab. Swallow it so a slip does not quit the frontmost app.
+                break
             case kVK_Escape: finish(commit: false, reason: "Escape")
             default: return false
             }
