@@ -11,13 +11,6 @@ final class WindowCoverageTests: XCTestCase {
         XCTAssertEqual(windowCoverage(of: 1, pid: 10, in: [other, target]), .covered(2))
         XCTAssertEqual(windowCoverage(of: 1, pid: 20, in: [other, target]), .unknown)
     }
-    func testUncoveredWindowsCountSameAppSiblingsAsCovers() {
-        let front = row(1, 10), sibling = row(2, 10, x: 140), otherDisplay = row(3, 20, x: -800)
-        let barelyTouching = row(4, 30, x: 530), behindSibling = row(5, 30, x: 500)
-        let windows = [front, sibling, otherDisplay, barelyTouching, behindSibling]
-        let uncovered = uncoveredWindows(windows, boundsOf: \.bounds)
-        XCTAssertEqual(uncovered.map(\.id), [1, 3, 4])
-    }
     func testIgnorePanelsTransparentSiblingsAndOtherDisplay() {
         let rows = [row(2, 20, layer: 3), row(3, 30, alpha: 0), row(4, 10), row(5, 40, x: -800), row(6, 20, x: 399), row(1, 10)]
         XCTAssertEqual(windowCoverage(of: 1, pid: 10, in: rows), .clear)

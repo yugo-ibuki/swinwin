@@ -38,15 +38,15 @@ final class Switcher {
         let baseDisplay: CGDirectDisplayID?
         let displayNames: [CGDirectDisplayID: String]
         let model: OverlayModel
-        /// Bounds of the windows nothing covered when the switcher opened.
-        let uncoveredBounds: [CGWindowID: CGRect]
+        /// Bounds of the windows on screen when the switcher opened, including covered ones.
+        let onScreenBounds: [CGWindowID: CGRect]
         var pager: SpacePager<PageID, CGWindowID>
         var pages: [Page]
         var loadingSpaces: Bool
         var queuedNavigation: [Navigation] = []
 
         init(modifier: CGEventFlags, currentAppOnly: Bool, usePages: Bool, display: Display, baseDisplay: CGDirectDisplayID?,
-             displayNames: [CGDirectDisplayID: String], model: OverlayModel, uncoveredBounds: [CGWindowID: CGRect],
+             displayNames: [CGDirectDisplayID: String], model: OverlayModel, onScreenBounds: [CGWindowID: CGRect],
              current: Page, front: CGWindowID?, direction: Int, loadingSpaces: Bool) {
             self.modifier = modifier
             self.currentAppOnly = currentAppOnly
@@ -55,7 +55,7 @@ final class Switcher {
             self.baseDisplay = baseDisplay
             self.displayNames = displayNames
             self.model = model
-            self.uncoveredBounds = uncoveredBounds
+            self.onScreenBounds = onScreenBounds
             self.pages = [current]
             self.pager = SpacePager(currentPage: current.id, windows: current.windows.map(\.id), currentWindow: front, direction: direction)
             self.loadingSpaces = loadingSpaces
@@ -289,11 +289,10 @@ final class Switcher {
                                  showsPageControls: usePages, cardWidth: cardWidth, showIcons: preferences.largeIcons,
                                  highQuality: preferences.highQuality)
         let displayNames = Dictionary(displays.map { ($0.id, $0.screen.localizedName) }, uniquingKeysWith: { first, _ in first })
-        let uncovered = uncoveredWindows(visibleWindows, boundsOf: \.bounds)
-        let uncoveredBounds = Dictionary(uncovered.map { ($0.id, $0.bounds) }, uniquingKeysWith: { first, _ in first })
+        let onScreenBounds = Dictionary(visibleWindows.map { ($0.id, $0.bounds) }, uniquingKeysWith: { first, _ in first })
         let newSession = Session(modifier: modifier, currentAppOnly: currentAppOnly, usePages: usePages, display: display,
                                  baseDisplay: base, displayNames: displayNames, model: model,
-                                 uncoveredBounds: uncoveredBounds, current: current, front: front?.id, direction: direction, loadingSpaces: usePages)
+                                 onScreenBounds: onScreenBounds, current: current, front: front?.id, direction: direction, loadingSpaces: usePages)
         model.selected = newSession.pager.selected
         model.onPageChange = { [weak self, weak newSession] direction in
             guard let self, let newSession, self.session === newSession else { return }
@@ -485,7 +484,7 @@ final class Switcher {
     }
 
     private func highlightSelection(_ session: Session) {
-        let bounds = session.pager.selected.flatMap { session.uncoveredBounds[$0] }
+        let bounds = session.pager.selected.flatMap { session.onScreenBounds[$0] }
         overlay.highlightWindow(at: bounds)
     }
 
