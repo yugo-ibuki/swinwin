@@ -30,14 +30,29 @@ final class Settings: ObservableObject {
     }
 
     func requestAccessibility() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        if #available(macOS 27, *) {
+            openAccessibilitySettings()
+        } else {
+            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        }
         refreshPermissions()
     }
 
     func requestScreenRecording() {
         _ = CGRequestScreenCaptureAccess()
         refreshPermissions()
+        if #available(macOS 27, *), !screenRecording {
+            openScreenRecordingSettings()
+        }
+    }
+
+    func openAccessibilitySettings() {
+        openSystemSettings("com.apple.preference.security?Privacy_Accessibility")
+    }
+
+    func openScreenRecordingSettings() {
+        openSystemSettings("com.apple.preference.security?Privacy_ScreenCapture")
     }
 
     func openSystemSettings(_ section: String) {
@@ -181,23 +196,46 @@ struct SettingsView: View {
         }.formStyle(.grouped)
     }
 
+    private var accessibilityPermissionName: String {
+        if #available(macOS 27, *) { return "システムとアプリの保護の上書き" }
+        return "アクセシビリティ"
+    }
+
+    private var screenRecordingPermissionName: String {
+        if #available(macOS 27, *) { return "画面収録とシステムオーディオ録音" }
+        return "画面収録"
+    }
+
+    private var permissionRequestTitle: String {
+        if #available(macOS 27, *) { return "設定で許可する" }
+        return "許可をリクエスト"
+    }
+
     private var permissions: some View {
         Form {
-            Section("アクセシビリティ") {
+            Section(accessibilityPermissionName) {
                 LabeledContent("状態", value: settings.accessibility ? "許可済み" : "未許可")
                 Text("ショートカットの置き換えと対象ウィンドウの前面化に必要です。未許可のときは標準のショートカットを横取りしません。")
-                Button("許可をリクエスト") { settings.requestAccessibility() }.disabled(settings.accessibility)
-                Button("アクセシビリティ設定を開く") { settings.openSystemSettings("com.apple.preference.security?Privacy_Accessibility") }
+                Button(permissionRequestTitle) { settings.requestAccessibility() }.disabled(settings.accessibility)
+                Button("\(accessibilityPermissionName)設定を開く") { settings.openAccessibilitySettings() }
+                if #available(macOS 27, *), !settings.accessibility {
+                    Text("一覧に swinwin がない場合は、＋から「アプリケーション」の swinwin.app を手動で追加し、許可してください。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if settings.accessibility && !settings.keyboardActive {
                     Text("キー入力を受信できません。入力監視の設定を確認し、swinwin を再起動してください。")
                     Button("入力監視設定を開く") { settings.openSystemSettings("com.apple.preference.security?Privacy_ListenEvent") }
                 }
             }
-            Section("画面収録") {
+            Section(screenRecordingPermissionName) {
                 LabeledContent("状態", value: settings.screenRecording ? "許可済み" : "未許可")
                 Text("プレビューに使用します。未許可でも切り替えは可能です。許可を変更したあと、再起動が必要な場合があります。")
-                Button("許可をリクエスト") { settings.requestScreenRecording() }.disabled(settings.screenRecording)
-                Button("画面収録設定を開く") { settings.openSystemSettings("com.apple.preference.security?Privacy_ScreenCapture") }
+                Button(permissionRequestTitle) { settings.requestScreenRecording() }.disabled(settings.screenRecording)
+                Button("\(screenRecordingPermissionName)設定を開く") { settings.openScreenRecordingSettings() }
+                if #available(macOS 27, *), !settings.screenRecording {
+                    Text("一覧に swinwin がない場合は、＋から「アプリケーション」の swinwin.app を手動で追加し、許可してください。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }.formStyle(.grouped)
     }
